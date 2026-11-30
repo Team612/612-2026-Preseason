@@ -164,7 +164,7 @@ public final class Constants {
     // point for floor testing; emergency/disabled stops still go directly to zero.
     // Software limit in V/s for both rising and falling drive voltage commands.
     // Higher positive values respond faster; 0 disables this software ramp.
-    public static final double kDriveVoltageSlewRateVoltsPerSecond = 24.0;
+    public static final double kDriveVoltageSlewRateVoltsPerSecond = 148.0; // og at 24
 
     // Maximum elapsed time credited to one voltage ramp update; must be below watchdog expiry.
     public static final double kDriveVoltageMaxStepSeconds = 0.04;
@@ -178,9 +178,9 @@ public final class Constants {
     public static final double kTurnClosedLoopRampSeconds = 0.0;
 
     // Speed correction volts per m/s.
-    public static final double kDriveP = 2.0; // last working version at 1.0; tune these on blocks and make driving setup faster
+    public static final double kDriveP = 2.25; // last working version at 2.0; tune these on blocks and make driving setup faster
 
-    public static final double kMaxDriveCorrectionVolts = 2.75; // last working verison at 1.0 ; tune on blocks and make turning aggressive
+    public static final double kMaxDriveCorrectionVolts = 3; //og 2.75
 
     // Stationary threshold for heading resets and characterization.
     public static final double kStoppedSpeedMetersPerSecond = 0.05;
@@ -189,7 +189,11 @@ public final class Constants {
     public static final boolean kEnableDriveVelocityCorrection = true;
 
     // Steering PID gains; angles use radians.
+<<<<<<< HEAD
+    public static final double kTurnP = 1.25; // keep this value
+=======
     public static final double kTurnP = 1.25;
+>>>>>>> eeb46a01fd465891c02c41c49b960f66d9dba762
 
     public static final double kTurnI = 0.0;
 
@@ -229,16 +233,15 @@ public final class Constants {
 
     public static final double kMaxTurnAccelRadPerSecSquared = Math.PI * 4.0;
 
-    public static final double kMaxTurnVolts = 12.0; // last working version at 4.0; the new value will be more crispy
-
+    public static final double kMaxTurnVolts = 1024.0; // can be increased nicely og at 24
     // Supply limits battery current; stator limits motor torque. // no brownies
-    public static final double kDriveSupplyLimitAmps = 40.0; // last working version at 12.0
+    public static final double kDriveSupplyLimitAmps = 1040.0; // last working version at 40
 
-    public static final double kDriveStatorLimitAmps = 60.0; // last working version at 12.0
+    public static final double kDriveStatorLimitAmps = 1060.0; // last working version at 60
 
-    public static final double kTurnSupplyLimitAmps = 25.0; // last working version at 12.0
+    public static final double kTurnSupplyLimitAmps = 1025.0; // last working version at 25.0
 
-    public static final double kTurnStatorLimitAmps = 40.0; // last working version at 12.0
+    public static final double kTurnStatorLimitAmps = 1040.0; // last working version at 25.0
 
     public static final ModuleConfiguration kFrontLeft =
         new ModuleConfiguration(
