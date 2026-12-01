@@ -8,15 +8,19 @@ import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
+import frc.robot.commands.AprilTagAlignment;
 import frc.robot.commands.SwerveDrive;
 import frc.robot.subsystems.Swerve;
+import frc.robot.subsystems.Vision;
 
 // Connects the controller, drive command, and driver buttons
 public class RobotContainer {
   // drivetrain subsystem
   private final Swerve swerve = new Swerve();
+  private final Vision vision = new Vision((pose, timestamp, stdDevs)->{});
   
-  private final SendableChooser<Boolean> autonomousChooser = new SendableChooser<>();
+  private final SendableChooser<String> autonomousChooser = new SendableChooser<>();
+      private final int[] idSequence = {25, 10};
 
   // Xbox controller on the configured Driver Station USB port on da right side
   private final CommandXboxController driverController =
@@ -33,40 +37,90 @@ public class RobotContainer {
           () -> driverController.getHID().isConnected());
 
   // Installs the default drive command and binds mode switching and heading reset buttons
-  public RobotContainer() {
-    DataLogManager.start();
-    DriverStation.startDataLog(DataLogManager.getLog());
-    autonomousChooser.setDefaultOption("Do nothing", false);
-    autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", true);
-    SmartDashboard.putData("Auto/Mode", autonomousChooser);
-    swerve.setDefaultCommand(swerveDrive);
-    driverController.leftBumper()
-        .and(() -> DriverStation.isDisabled() || DriverStation.isTeleopEnabled())
-        .onTrue(Commands.runOnce(this::resetHeadingWhenNeutral).ignoringDisable(true));
-    driverController.rightBumper().and(DriverStation::isTeleopEnabled)
-        .onTrue(Commands.runOnce(swerveDrive::toggleDriveMode));
+    public RobotContainer() {
+        DataLogManager.start();
+        DriverStation.startDataLog(DataLogManager.getLog());
 
-  }
+        autonomousChooser.setDefaultOption("Do nothing", "NONE");
+        autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", "FORWARD");
+        autonomousChooser.addOption("Align Tag Sequence (25 -> 10)", "TAG_SEQUENCE");
+        SmartDashboard.putData("Auto/Mode", autonomousChooser);
 
-  
-  private void resetHeadingWhenNeutral() {
-    if (swerveDrive.controlsNeutral()) {
-      // The subsystem also verifies that all measured wheel speeds are stopped...
-      swerve.resetHeading();
-    } else {
-      DriverStation.reportWarning(
-          "Center the sticks and stop before resetting heading.", false);
+        swerve.setDefaultCommand(swerveDrive);
+
+        driverController.x()
+            .and(this::teleopControllerReady)
+            .toggleOnTrue(
+                new AprilTagAlignment(swerve, vision, -1)
+                    .until(() -> !teleopControllerReady()));
+
+        driverController.y()
+            .and(this::teleopControllerReady)
+            .toggleOnTrue(
+                runTagSequence(idSequence)
+                    .until(() -> !teleopControllerReady()));
+
+        driverController.leftBumper()
+            .and(() -> DriverStation.isDisabled() || DriverStation.isTeleopEnabled())
+            .onTrue(Commands.runOnce(this::resetHeadingWhenNeutral).ignoringDisable(true));
+
+        driverController.rightBumper()
+            .and(DriverStation::isTeleopEnabled)
+            .onTrue(Commands.runOnce(swerveDrive::toggleDriveMode));
     }
-  }
-  
-  public Command getAutonomousCommand() {
-    if (!Boolean.TRUE.equals(autonomousChooser.getSelected())) {
-      return swerve.runOnce(swerve::stop);
+
+    public Command spinAndAlignToTag(int targetTagId) {
+        return swerve
+            .run(() -> swerve.drive(new ChassisSpeeds(0.0, 0.0, 0.8)))
+            .until(() -> vision.getFrontCamera().isConnected()
+                      && vision.getFrontTarget(targetTagId).isPresent())
+            .finallyDo(swerve::stop)
+            .andThen(new AprilTagAlignment(swerve, vision, targetTagId));
     }
-    // Robot-forward motion avoids depending on an arbitrary startup gyro heading.
-    return swerve.run(() -> swerve.drive(new ChassisSpeeds(0.5, 0.0, 0.0)))
-        .withTimeout(5.0)
-        .until(() -> !DriverStation.isAutonomousEnabled() || !swerve.isReady())
-        .finallyDo(swerve::stop);
-  }
+
+    public Command runTagSequence(int[] tagIds) {
+        Command sequence = Commands.none();
+        for (int id : tagIds) {
+            sequence = sequence.andThen(spinAndAlignToTag(id));
+        }
+        return sequence.finallyDo(swerve::stop);
+    }
+
+    private void resetHeadingWhenNeutral() {
+        if (swerveDrive.controlsNeutral()) {
+            swerve.resetHeading();
+        } else {
+            DriverStation.reportWarning(
+                "Center the sticks and stop before resetting heading.",
+                false
+            );
+        }
+    }
+
+    private boolean teleopControllerReady() {
+        return DriverStation.isTeleopEnabled()
+            && driverController.getHID().isConnected();
+    }
+
+    public Command getAutonomousCommand() {
+        String selected = autonomousChooser.getSelected();
+
+        if ("TAG_SEQUENCE".equals(selected)) {
+            return runTagSequence(idSequence)
+                .until(() -> !DriverStation.isAutonomousEnabled() || !swerve.isReady())
+                .finallyDo(swerve::stop);
+        }
+
+        if ("FORWARD".equals(selected)) {
+            return swerve
+                .run(() -> swerve.drive(new ChassisSpeeds(0.5, 0.0, 0.0)))
+                .withTimeout(5.0)
+                .until(() -> !DriverStation.isAutonomousEnabled() || !swerve.isReady())
+                .finallyDo(swerve::stop);
+        }
+
+        return swerve.runOnce(swerve::stop);
+    }
+
+
 }
