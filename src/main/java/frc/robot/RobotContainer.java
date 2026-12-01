@@ -20,7 +20,7 @@ public class RobotContainer {
   private final Vision vision = new Vision((pose, timestamp, stdDevs)->{});
   
   private final SendableChooser<String> autonomousChooser = new SendableChooser<>();
-      private final int[] idSequence = {25, 10};
+      private final int[] idSequence = {9, 18, 10, 26, 25};
 
   // Xbox controller on the configured Driver Station USB port on da right side
   private final CommandXboxController driverController =
@@ -51,7 +51,7 @@ public class RobotContainer {
         driverController.x()
             .and(this::teleopControllerReady)
             .toggleOnTrue(
-                new AprilTagAlignment(swerve, vision, -1)
+                new AprilTagAlignment(swerve, vision, 25)
                     .until(() -> !teleopControllerReady()));
 
         driverController.y()
