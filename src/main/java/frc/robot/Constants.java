@@ -1,8 +1,26 @@
 package frc.robot;
 
 import com.ctre.phoenix6.CANBus;
+
+import edu.wpi.first.math.VecBuilder;
+import edu.wpi.first.math.geometry.Rotation3d;
+import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.geometry.Translation2d;
+import edu.wpi.first.math.geometry.Translation3d;
 import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
+import edu.wpi.first.math.numbers.N1;
+import edu.wpi.first.math.numbers.N3;
+import com.ctre.phoenix6.CANBus;
+import edu.wpi.first.math.Matrix;
+import edu.wpi.first.math.VecBuilder;
+import edu.wpi.first.math.geometry.Rotation3d;
+import edu.wpi.first.math.geometry.Transform3d;
+import edu.wpi.first.math.geometry.Translation2d;
+import edu.wpi.first.math.geometry.Translation3d;
+import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
+import edu.wpi.first.math.numbers.N1;
+import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.math.util.Units;
 
 
 public final class Constants {
@@ -189,11 +207,8 @@ public final class Constants {
     public static final boolean kEnableDriveVelocityCorrection = true;
 
     // Steering PID gains; angles use radians.
-<<<<<<< HEAD
     public static final double kTurnP = 1.25; // keep this value
-=======
-    public static final double kTurnP = 1.25;
->>>>>>> eeb46a01fd465891c02c41c49b960f66d9dba762
+
 
     public static final double kTurnI = 0.0;
 
@@ -284,6 +299,56 @@ public final class Constants {
     private static boolean isValidCanId(int canId) {
       return canId >= 0 && canId <= 62;
     }
+  }
+  public static final class VisionConstants {
+    public static final double TRANSLATION_KP = 1.8;
+    public static final double ROTATION_KP = 2.5;
+
+    public static final double MAX_LINEAR_SPEED = 0.75;
+    public static final double MAX_ANGULAR_SPEED = 1.2;
+
+    public static final double MIN_LINEAR_SPEED = 0.18;
+    public static final double MIN_ANGULAR_SPEED = 0.30;
+
+    public static final double POSITION_TOLERANCE = 0.05;
+    public static final double ANGLE_TOLERANCE =
+        Math.toRadians(3.0);
+
+    public static final double MAX_FRAME_AGE = 0.35;
+    public static final double MAX_TARGET_RANGE = 4.0;
+    public static final String kFrontCameraName = "FrontCamera";
+    public static final String kBackCameraName = "BackCamera";
+
+    // Robot-to-camera transforms (X forward, Y left, Z up in meters)
+    public static final Transform3d kRobotToFrontCam =
+        new Transform3d(
+            new Translation3d(
+                Units.inchesToMeters(7.5),
+                Units.inchesToMeters(0.0),
+                Units.inchesToMeters(8.0)),
+            new Rotation3d(0.0, 0.0, 0.0));
+
+    public static final Transform3d kRobotToBackCam =
+        new Transform3d(
+            new Translation3d(
+                Units.inchesToMeters(-15.0),
+                Units.inchesToMeters(-12.0),
+                Units.inchesToMeters(36.0)),
+            new Rotation3d(0.0, Units.degreesToRadians(17.0), Units.degreesToRadians(180.0)));
+
+    // Single-tag ambiguity rejection threshold (lower is more reliable)
+    public static final double kMaxSingleTagAmbiguity = 0.20;
+
+    // Base standard deviations for pose estimation [x (m), y (m), theta (rad)]
+    public static final Matrix<N3, N1> kSingleTagStdDevs = VecBuilder.fill(4.0, 4.0, 8.0);
+    public static final Matrix<N3, N1> kMultiTagStdDevs = VecBuilder.fill(0.5, 0.5, 1.0);
+
+    // Alignment offsets (robot center relative to tag, or camera relative to tag)
+    public static final double kAlignTargetXDistanceMeters = 1.0; // Desired distance in front of tag
+    public static final double kAlignLateralOffsetRightMeters = 0.18;
+    public static final double kAlignLateralOffsetLeftMeters = -0.20;
+
+    private VisionConstants() {}
   }
 
   // No instances needed.
