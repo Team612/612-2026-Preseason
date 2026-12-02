@@ -1,8 +1,8 @@
 package frc.robot;
 
-import edu.wpi.first.wpilibj.DriverStation;
-import edu.wpi.first.wpilibj.DataLogManager;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
+import edu.wpi.first.wpilibj.DataLogManager;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.smartdashboard.SendableChooser;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
@@ -12,6 +12,7 @@ import frc.robot.commands.FieldTagNavigation;
 import frc.robot.commands.SwerveDrive;
 import frc.robot.subsystems.Swerve;
 import frc.robot.subsystems.Vision;
+import java.util.Set;
 
 public class RobotContainer {
 
@@ -21,7 +22,7 @@ public class RobotContainer {
   });
 
   private final SendableChooser<String> autonomousChooser = new SendableChooser<>();
-      private final int[] idSequence = {25, 26};
+  private final int[] idSequence = {25, 26};
 
   private final CommandXboxController driverController =
       new CommandXboxController(Constants.OperatorConstants.kDriverControllerPort);
@@ -29,155 +30,153 @@ public class RobotContainer {
   private final SwerveDrive swerveDrive =
       new SwerveDrive(
           swerve,
+          () -> -driverController.getLeftY(),
+          () -> -driverController.getLeftX(),
+          () -> -driverController.getRightX(),
+          () -> driverController.getHID().isConnected());
 
-          () -> {
-            return -driverController.getLeftY();
-          },
-          () -> {
-            return -driverController.getLeftX();
-          },
-          () -> {
-            return -driverController.getRightX();
-          },
-          () -> {
-            return driverController.getHID().isConnected();
-          });
+  public RobotContainer() {
+    DataLogManager.start();
+    DriverStation.startDataLog(DataLogManager.getLog());
 
-    public RobotContainer() {
-        DataLogManager.start();
-        DriverStation.startDataLog(DataLogManager.getLog());
+    autonomousChooser.setDefaultOption("Do nothing", "NONE");
+    autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", "FORWARD");
+    autonomousChooser.addOption("Direct tag sequence (clear field only)", "TAG_SEQUENCE");
+    SmartDashboard.putData("Auto/Mode", autonomousChooser);
 
-        autonomousChooser.setDefaultOption("Do nothing", "NONE");
-        autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", "FORWARD");
-        autonomousChooser.addOption("Direct tag sequence (clear field only)", "TAG_SEQUENCE");
-        SmartDashboard.putData("Auto/Mode", autonomousChooser);
+    for (int id = 1; id <= 32; id++) {
+      final int tagId = id;
+      vision.getTagPose(id).ifPresent(pose -> {
+        swerve.getField().getObject("Tag" + tagId).setPose(pose.toPose2d());
+      });
+    }
+    swerve.setDefaultCommand(swerveDrive);
 
-        for (int id = 1; id <= 32; id++) {
-            final int tagId = id;
-            vision.getTagPose(id).ifPresent(pose -> {
-              swerve.getField().getObject("Tag" + tagId).setPose(pose.toPose2d());
-            });
-        }
-        swerve.setDefaultCommand(swerveDrive);
+    driverController.x()
+        .and(this::teleopControllerReady)
+        .toggleOnTrue(
+            alignToTag(25, 1.0, 0.5)
+                .until(() -> !teleopControllerReady()));
 
-        driverController.x()
-            .and(() -> {
-              return teleopControllerReady();
-            })
-            .toggleOnTrue(
-                alignToTag(25, 1.0, 0.5)
-                    .until(() -> {
-                      return !teleopControllerReady();
-                    }));
+    driverController.y()
+        .and(this::teleopControllerReady)
+        .toggleOnTrue(
+            runTagSequence(idSequence, 1.0, 0.5)
+                .until(() -> !teleopControllerReady()));
 
-        driverController.y()
-            .and(() -> {
-              return teleopControllerReady();
-            })
-            .toggleOnTrue(
-                runTagSequence(idSequence)
-                    .until(() -> {
-                      return !teleopControllerReady();
-                    }));
+    driverController.a()
+        .and(this::teleopControllerReady)
+        .toggleOnTrue(
+            faceTag(25)
+                .until(() -> !teleopControllerReady()));
 
-        driverController.a()
-            .and(() -> {
-              return teleopControllerReady();
-            })
-            .toggleOnTrue(
-                faceTag(25)
-                    .until(() -> {
-                      return !teleopControllerReady();
-                    }));
+    driverController.leftBumper()
+        .and(() -> DriverStation.isDisabled() || DriverStation.isTeleopEnabled())
+        .onTrue(Commands.runOnce(this::resetHeadingWhenNeutral).ignoringDisable(true));
 
-        driverController.leftBumper()
-            .and(() -> {
-              return DriverStation.isDisabled() || DriverStation.isTeleopEnabled();
-            })
-            .onTrue(Commands.runOnce(() -> {
-              resetHeadingWhenNeutral();
-            }).ignoringDisable(true));
+    driverController.rightBumper()
+        .and(DriverStation::isTeleopEnabled)
+        .onTrue(Commands.runOnce(swerveDrive::toggleDriveMode));
+  }
 
-        driverController.rightBumper()
-            .and(() -> {
-              return DriverStation.isTeleopEnabled();
-            })
-            .onTrue(Commands.runOnce(() -> {
-              swerveDrive.toggleDriveMode();
-            }));
+  public Command faceTag(int tagId) {
+    return new FieldTagNavigation(swerve, vision, tagId, true, 1.0, 0.0);
+  }
+
+  public FieldTagNavigation alignToTag(int tagId, double distance, double left) {
+    return new FieldTagNavigation(swerve, vision, tagId, false, distance, left);
+  }
+
+  /** Clear routes only abort on failure */
+  public Command runTagSequence(int[] tagIds) {
+    return runTagSequence(tagIds, 1.0, 0.5);
+  }
+
+  public Command runTagSequence(int[] tagIds, double distance, double left) {
+    if (tagIds == null || tagIds.length == 0) {
+      return Commands.runOnce(() -> {
+        swerve.stop();
+        SmartDashboard.putString("Sequence/Status", "Empty tag sequence");
+      });
     }
 
-    public Command faceTag(int tagId) {
-        return new FieldTagNavigation(swerve, vision, tagId, true, 1.0, 0.0);
-    }
-
-    public FieldTagNavigation alignToTag(int tagId, double distance, double left) {
-        return new FieldTagNavigation(swerve, vision, tagId, false, distance, left);
-    }
-
-    /** Clear routes only abort on failure */
-    public Command runTagSequence(int[] tagIds) {
-        return tagSequence(tagIds.clone(), 0).finallyDo(() -> {
+    int[] copy = tagIds.clone();
+    return Commands.sequence(
+            Commands.runOnce(() -> {
+              SmartDashboard.putBoolean("Sequence/Active", true);
+              SmartDashboard.putNumber("Sequence/TotalSteps", copy.length);
+              SmartDashboard.putString("Sequence/Status", "Starting");
+            }),
+            tagSequence(copy, 0, distance, left))
+        .finallyDo((interrupted) -> {
           swerve.stop();
+          SmartDashboard.putBoolean("Sequence/Active", false);
+          SmartDashboard.putNumber("Sequence/CurrentStep", -1);
+          SmartDashboard.putNumber("Sequence/CurrentTagId", -1);
+          SmartDashboard.putString("Sequence/Status", interrupted ? "Canceled" : "Finished");
         });
+  }
+
+  private Command tagSequence(int[] tagIds, int index, double distance, double left) {
+    if (index >= tagIds.length) {
+      return Commands.runOnce(() ->
+          SmartDashboard.putString("Sequence/Status", "Complete"));
     }
 
-    private Command tagSequence(int[] tagIds, int index) {
-        if (index >= tagIds.length) {
-          return Commands.none();
-        }
-        var leg = alignToTag(tagIds[index], 1.0, 0.5);
-        return leg.andThen(tagSequence(tagIds, index + 1).onlyIf(() -> {
-          return leg.succeeded();
-        }));
+    int targetTagId = tagIds[index];
+    FieldTagNavigation leg = alignToTag(targetTagId, distance, left);
+
+    Command updateStep = Commands.runOnce(() -> {
+      SmartDashboard.putNumber("Sequence/CurrentStep", index + 1);
+      SmartDashboard.putNumber("Sequence/CurrentTagId", targetTagId);
+      SmartDashboard.putString("Sequence/Status", "Moving to tag " + targetTagId);
+    });
+
+    Command nextStep = Commands.defer(() -> {
+      if (!leg.succeeded()) {
+        swerve.stop();
+        SmartDashboard.putString("Sequence/Status", "Aborted at tag " + targetTagId);
+        return Commands.none();
+      }
+      return tagSequence(tagIds, index + 1, distance, left);
+    }, Set.of(swerve));
+
+    return updateStep.andThen(leg).andThen(nextStep);
+  }
+
+  private void resetHeadingWhenNeutral() {
+    if (swerveDrive.controlsNeutral()) {
+      swerve.resetHeading();
+    } else {
+      DriverStation.reportWarning(
+          "Center the sticks and stop before resetting heading.",
+          false
+      );
+    }
+  }
+
+  private boolean teleopControllerReady() {
+    return DriverStation.isTeleopEnabled()
+        && driverController.getHID().isConnected();
+  }
+
+  public Command getAutonomousCommand() {
+    String selected = autonomousChooser.getSelected();
+
+    if ("TAG_SEQUENCE".equals(selected)) {
+      return runTagSequence(idSequence)
+          .until(() -> !DriverStation.isAutonomousEnabled() || !swerve.isReady())
+          .finallyDo(swerve::stop);
     }
 
-    private void resetHeadingWhenNeutral() {
-        if (swerveDrive.controlsNeutral()) {
-            swerve.resetHeading();
-        } else {
-            DriverStation.reportWarning(
-                "Center the sticks and stop before resetting heading.",
-                false
-            );
-        }
+    if ("FORWARD".equals(selected)) {
+      return swerve
+          .run(() -> swerve.drive(new ChassisSpeeds(0.5, 0.0, 0.0)))
+          .withTimeout(5.0)
+          .until(() -> !DriverStation.isAutonomousEnabled() || !swerve.isReady())
+          .finallyDo(swerve::stop);
     }
 
-    private boolean teleopControllerReady() {
-        return DriverStation.isTeleopEnabled()
-            && driverController.getHID().isConnected();
-    }
-
-    public Command getAutonomousCommand() {
-        String selected = autonomousChooser.getSelected();
-
-        if ("TAG_SEQUENCE".equals(selected)) {
-            return runTagSequence(idSequence)
-                .until(() -> {
-                  return !DriverStation.isAutonomousEnabled() || !swerve.isReady();
-                })
-                .finallyDo(() -> {
-                  swerve.stop();
-                });
-        }
-
-        if ("FORWARD".equals(selected)) {
-            return swerve
-                .run(() -> {
-                  swerve.drive(new ChassisSpeeds(0.5, 0.0, 0.0));
-                })
-                .withTimeout(5.0)
-                .until(() -> {
-                  return !DriverStation.isAutonomousEnabled() || !swerve.isReady();
-                })
-                .finallyDo(() -> {
-                  swerve.stop();
-                });
-        }
-
-        return swerve.runOnce(() -> {
-          swerve.stop();
-        });
-    }
-
+    return swerve.runOnce(swerve::stop);
+  }
 }
