@@ -8,20 +8,13 @@ import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import frc.robot.Constants.VisionConstants;
 import frc.robot.navigation.TagNavigation;
-import frc.robot.navigation.FieldDrive;
-import edu.wpi.first.math.geometry.Pose3d;
-import java.util.Optional;
-import java.util.function.IntFunction;
-import java.util.function.DoubleSupplier;
-import java.util.function.BooleanSupplier;
+import frc.robot.subsystems.Swerve;
 import frc.robot.subsystems.Vision;
 
-/** Targets need not be visible */
+// Targets field layout tags using da odometry target visibility is not needed amigo
 public class FieldTagNavigation extends Command {
-  private final FieldDrive swerve;
-  private final IntFunction<Optional<Pose3d>> tagLookup;
-  private final DoubleSupplier clock;
-  private final BooleanSupplier enabled;
+  private final Swerve swerve;
+  private final Vision vision;
   private final int tagId;
   private final boolean rotateOnly;
   private final double distance;
@@ -33,25 +26,10 @@ public class FieldTagNavigation extends Command {
   private boolean failed;
   private boolean complete;
 
-  public FieldTagNavigation(FieldDrive swerve, Vision vision, int tagId,
+  public FieldTagNavigation(Swerve swerve, Vision vision, int tagId,
       boolean rotateOnly, double distance, double left) {
-    this(swerve, (tagIdValue) -> {
-      return vision.getTagPose(tagIdValue);
-    }, tagId, rotateOnly, distance, left,
-        () -> {
-          return Timer.getFPGATimestamp();
-        }, () -> {
-          return DriverStation.isEnabled();
-        });
-  }
-
-  FieldTagNavigation(FieldDrive swerve, IntFunction<Optional<Pose3d>> tagLookup, int tagId,
-      boolean rotateOnly, double distance, double left, DoubleSupplier clock,
-      BooleanSupplier enabled) {
     this.swerve = swerve;
-    this.tagLookup = tagLookup;
-    this.clock = clock;
-    this.enabled = enabled;
+    this.vision = vision;
     this.tagId = tagId;
     this.rotateOnly = rotateOnly;
     this.distance = distance;
@@ -61,15 +39,11 @@ public class FieldTagNavigation extends Command {
 
   @Override
   public void initialize() {
-    started = clock.getAsDouble();
+    started = Timer.getFPGATimestamp();
     settledSince = Double.NaN;
     failed = false;
     complete = false;
-    Optional<Pose3d> tagPose = tagLookup.apply(tagId);
-    tag = null;
-    if (tagPose.isPresent()) {
-      tag = tagPose.get().toPose2d();
-    }
+    tag = vision.getTagPose(tagId).map(p -> p.toPose2d()).orElse(null);
     if (tag == null || !Double.isFinite(distance) || distance <= 0 || !Double.isFinite(left)) {
       fail("Invalid tag or offset");
       return;
@@ -86,14 +60,12 @@ public class FieldTagNavigation extends Command {
 
   @Override
   public void execute() {
-    if (failed) {
-      return;
-    }
-    if (!enabled.getAsBoolean() || !swerve.isReady()) {
+    if (failed) return;
+    if (!DriverStation.isEnabled() || !swerve.isReady()) {
       fail("Drivetrain unavailable");
       return;
     }
-    double now = clock.getAsDouble();
+    double now = Timer.getFPGATimestamp();
     if (now - started > VisionConstants.kNavigationTimeoutSeconds) {
       fail("Timed out");
       return;
@@ -105,27 +77,16 @@ public class FieldTagNavigation extends Command {
       return;
     }
     Pose2d pose = swerve.getPose();
-    if (rotateOnly) {
-      goal = new Pose2d(pose.getTranslation(), TagNavigation.facingHeading(pose, tag));
-    }
-    swerve.setNavigationGoal(goal);
+    if (rotateOnly) goal = new Pose2d(pose.getTranslation(), TagNavigation.facingHeading(pose, tag));
+    swerve.getField().getObject("NavigationGoal").setPose(goal);
     double positionError = pose.getTranslation().getDistance(goal.getTranslation());
     double angleError = Math.abs(MathUtil.angleModulus(goal.getRotation().minus(pose.getRotation()).getRadians()));
     boolean atGoal = (rotateOnly || positionError < VisionConstants.POSITION_TOLERANCE)
         && angleError < VisionConstants.ANGLE_TOLERANCE;
-    boolean withinSettleBand =
-        (rotateOnly || positionError < VisionConstants.POSITION_TOLERANCE
-            + VisionConstants.POSITION_SETTLE_MARGIN)
-        && angleError < VisionConstants.ANGLE_TOLERANCE
-            + VisionConstants.ANGLE_SETTLE_MARGIN;
-    boolean settling = !Double.isNaN(settledSince);
-    if (atGoal || (settling && withinSettleBand)) {
+    if (atGoal) {
       swerve.stop();
-      if (Double.isNaN(settledSince)) {
-        settledSince = now;
-      }
-      // Finish only inside the original tolerances
-      complete = atGoal && now - settledSince >= VisionConstants.SETTLE_TIME_SECONDS;
+      if (Double.isNaN(settledSince)) settledSince = now;
+      complete = now - settledSince >= 0.25;
     } else {
       settledSince = Double.NaN;
       if (!swerve.drive(TagNavigation.speeds(pose, goal, rotateOnly))) {
@@ -133,31 +94,15 @@ public class FieldTagNavigation extends Command {
         return;
       }
     }
-    String status;
-    if (complete) {
-      status = "Complete";
-    } else if (!Double.isNaN(settledSince)) {
-      status = "Settling tag " + tagId;
-    } else {
-      status = "Tracking tag " + tagId;
-    }
-    SmartDashboard.putNumber("Navigation/TargetTagId", tagId);
-    SmartDashboard.putString("Navigation/Status", status);
+    SmartDashboard.putString("Navigation/Status", complete ? "Complete" : "Tracking tag " + tagId);
     SmartDashboard.putNumber("Navigation/PositionErrorMeters", positionError);
     SmartDashboard.putNumber("Navigation/AngleErrorDegrees", Math.toDegrees(angleError));
   }
 
-  public boolean succeeded() {
-    return complete && !failed;
-  }
-  @Override
-  public boolean isFinished() {
-    return failed || complete;
-  }
+  public boolean succeeded() { return complete && !failed; }
+  @Override public boolean isFinished() { return failed || complete; }
   @Override public void end(boolean interrupted) {
     swerve.stop();
-    if (interrupted) {
-      SmartDashboard.putString("Navigation/Status", "Canceled");
-    }
+    if (interrupted) SmartDashboard.putString("Navigation/Status", "Canceled");
   }
 }

@@ -30,7 +30,7 @@ class PoseFusionTest {
     fusion.updateWithTime(1.2, Rotation2d.kZero, wheels(2));
     fusion.addVisionMeasurement(new Pose2d(3, 0, Rotation2d.kZero), 1.1,
         Constants.VisionConstants.kMultiTagStdDevs);
-
+    // Retain travel after the camera exposure
     assertTrue(fusion.getEstimatedPosition().getX() > 3);
     assertTrue(fusion.getEstimatedPosition().getX() < 4);
   }
