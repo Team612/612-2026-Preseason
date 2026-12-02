@@ -9,9 +9,12 @@ import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.robot.Constants.VisionConstants;
+import frc.robot.navigation.TagNavigation;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.photonvision.EstimatedRobotPose;
@@ -41,6 +44,12 @@ public class Vision extends SubsystemBase {
   private PhotonPipelineResult backLatestResult = new PhotonPipelineResult();
   private Pose2d latestEstimatedPose = new Pose2d();
 
+  private int lastSeenTagId = -1;
+  private Pose2d lastSeenTagFieldPose = null;
+  private double lastSeenTagDistanceMeters = Double.NaN;
+  private double lastSeenTagTimestampSeconds = Double.NEGATIVE_INFINITY;
+  private final List<Pose2d> activeDetectedTagPoses = new ArrayList<>();
+
   public Vision(VisionMeasurementConsumer measurementConsumer) {
     if (measurementConsumer != null) {
       this.measurementConsumer = measurementConsumer;
@@ -64,16 +73,19 @@ public class Vision extends SubsystemBase {
 
   @Override
   public void periodic() {
+    activeDetectedTagPoses.clear();
 
     List<PhotonPipelineResult> frontUnread = frontCamera.getAllUnreadResults();
     if (!frontUnread.isEmpty()) {
       frontLatestResult = frontUnread.get(frontUnread.size() - 1);
+      recordSeenTags(frontLatestResult, VisionConstants.kRobotToFrontCam);
       frontTimestamp = processCameraResults(frontUnread, frontPoseEstimator, frontTimestamp);
     }
 
     List<PhotonPipelineResult> backUnread = backCamera.getAllUnreadResults();
     if (!backUnread.isEmpty()) {
       backLatestResult = backUnread.get(backUnread.size() - 1);
+      recordSeenTags(backLatestResult, VisionConstants.kRobotToBackCam);
       backTimestamp = processCameraResults(backUnread, backPoseEstimator, backTimestamp);
     }
 
@@ -83,13 +95,55 @@ public class Vision extends SubsystemBase {
     SmartDashboard.putBoolean("Vision/BackHasTarget", backHasTarget());
     SmartDashboard.putNumber("Vision/FrontBestTagId", getFrontBestTagId());
     SmartDashboard.putNumber("Vision/BackBestTagId", getBackBestTagId());
+    SmartDashboard.putNumber("Vision/LastSeenTagId", lastSeenTagId);
+    SmartDashboard.putNumber("Vision/LastSeenTagDistanceMeters", lastSeenTagDistanceMeters);
+  }
+
+  private void recordSeenTags(PhotonPipelineResult result, Transform3d robotToCam) {
+    if (result == null || !result.hasTargets()) {
+      return;
+    }
+    double now = Timer.getFPGATimestamp();
+    double ts = result.getTimestampSeconds();
+    double frameAge = now - ts;
+    if (!Double.isFinite(ts) || !Double.isFinite(frameAge)
+        || frameAge < -0.02 || frameAge > VisionConstants.MAX_FRAME_AGE) {
+      return;
+    }
+
+    for (PhotonTrackedTarget target : result.getTargets()) {
+      int fiducialId = target.getFiducialId();
+      if (fiducialId < 0) {
+        continue;
+      }
+      Optional<Pose3d> layoutTagPose = fieldLayout.getTagPose(fiducialId);
+      if (layoutTagPose.isEmpty()) {
+        continue;
+      }
+      Pose2d tagFieldPose2d = layoutTagPose.get().toPose2d();
+      activeDetectedTagPoses.add(tagFieldPose2d);
+
+      Transform3d camToTarget = target.getBestCameraToTarget();
+      double distanceMeters = Double.NaN;
+      if (camToTarget != null) {
+        double norm = camToTarget.getTranslation().getNorm();
+        if (Double.isFinite(norm) && norm >= 0.0) {
+          distanceMeters = norm;
+        }
+      }
+
+      lastSeenTagId = fiducialId;
+      lastSeenTagFieldPose = tagFieldPose2d;
+      lastSeenTagDistanceMeters = distanceMeters;
+      lastSeenTagTimestampSeconds = ts;
+    }
   }
 
   private double processCameraResults(
       List<PhotonPipelineResult> results, PhotonPoseEstimator estimator, double lastTimestamp) {
     for (PhotonPipelineResult result : results) {
       double timestamp = result.getTimestampSeconds();
-      double age = edu.wpi.first.wpilibj.Timer.getFPGATimestamp() - timestamp;
+      double age = Timer.getFPGATimestamp() - timestamp;
       if (!Double.isFinite(timestamp) || timestamp <= lastTimestamp || age < 0
           || age > VisionConstants.MAX_FRAME_AGE) {
         continue;
@@ -176,6 +230,38 @@ public class Vision extends SubsystemBase {
 
     double scale = 1.0 + (avgDist * avgDist / 30.0);
     return baseStdDevs.times(scale);
+  }
+
+  public int getLastSeenTagId() {
+    return lastSeenTagId;
+  }
+
+  public Optional<Pose2d> getLastSeenTagFieldPose() {
+    if (lastSeenTagId < 0 || lastSeenTagFieldPose == null) {
+      return Optional.empty();
+    }
+    double age = Timer.getFPGATimestamp() - lastSeenTagTimestampSeconds;
+    if (!Double.isFinite(age) || age > VisionConstants.kFieldPoseMaxAgeSeconds) {
+      return Optional.empty();
+    }
+    return Optional.of(lastSeenTagFieldPose);
+  }
+
+  public double getLastSeenTagDistanceMeters() {
+    return lastSeenTagDistanceMeters;
+  }
+
+  public Optional<Pose2d> getTargetFieldSpotForSeenTag(double distanceMeters, double leftMeters) {
+    Optional<Pose2d> tagPose = getLastSeenTagFieldPose();
+    if (tagPose.isEmpty() || !Double.isFinite(distanceMeters) || distanceMeters <= 0.0
+        || !Double.isFinite(leftMeters)) {
+      return Optional.empty();
+    }
+    return Optional.of(TagNavigation.alignmentPose(tagPose.get(), distanceMeters, leftMeters));
+  }
+
+  public List<Pose2d> getActiveDetectedTagPoses() {
+    return List.copyOf(activeDetectedTagPoses);
   }
 
   public PhotonCamera getFrontCamera() {

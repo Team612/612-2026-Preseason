@@ -17,6 +17,7 @@ import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import com.ctre.phoenix6.SignalLogger;
 import frc.robot.Telemetry;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.DoubleSupplier;
 import static edu.wpi.first.units.Units.*;
@@ -60,6 +61,14 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
 
   public void setNavigationGoal(Pose2d pose) {
     field.getObject("NavigationGoal").setPose(pose);
+  }
+
+  public void setDetectedTags(List<Pose2d> tagPoses) {
+    if (tagPoses == null || tagPoses.isEmpty()) {
+      field.getObject("DetectedTags").setPoses(List.of());
+      return;
+    }
+    field.getObject("DetectedTags").setPoses(tagPoses);
   }
 
   public boolean hasFieldPose() {
@@ -353,27 +362,9 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       }
     }
 
-    if (!Double.isFinite(lastFieldFix)) {
-      var historical = odometry.sampleAt(timestampSeconds);
-      Rotation2d heading = readHeading();
-      if (historical.isEmpty() || heading == null) {
-        return;
-      }
-      SwerveModulePosition[] positions = new SwerveModulePosition[modules.length];
-      for (int i = 0; i < modules.length; i++) {
-        positions[i] = modules[i].getPosition();
-        if (positions[i] == null) {
-          return;
-        }
-      }
-      Pose2d current = pose.transformBy(new edu.wpi.first.math.geometry.Transform2d(
-          historical.get(), getPose()));
-      odometry.resetPosition(heading, positions, current);
-      odometry.updateWithTime(now, heading, positions);
-      odometryStarted = now;
-    } else {
-      odometry.addVisionMeasurement(pose, timestampSeconds, stdDevs);
-    }
+    // Fuse smoothly into SwerveDrivePoseEstimator instead of abruptly resetting pose,
+    // preventing sudden field/view jumps when alignment starts or a tag is first seen.
+    odometry.addVisionMeasurement(pose, timestampSeconds, stdDevs);
     lastFieldFix = now;
     field.getObject("VisionPose").setPose(pose);
   }

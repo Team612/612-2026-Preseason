@@ -60,7 +60,7 @@ public class RobotContainer {
     driverController.x()
         .and(this::teleopControllerReady)
         .toggleOnTrue(
-            alignToTag(25, 1.0, 0.5)
+            alignToSeenTag(1.0, 0.5)
                 .until(() -> !teleopControllerReady()));
 
     driverController.y()
@@ -98,6 +98,10 @@ public class RobotContainer {
 
   public FieldTagNavigation alignToTag(int tagId, double distance, double left) {
     return new FieldTagNavigation(swerve, vision, tagId, false, distance, left);
+  }
+
+  public FieldTagNavigation alignToSeenTag(double distance, double left) {
+    return new FieldTagNavigation(swerve, vision, -1, false, distance, left);
   }
 
   /** Clear routes only abort on failure */
