@@ -78,6 +78,9 @@ public class SwerveModule {
 
   private double driveVolts;
   private double requestedDriveVolts;
+  private double activeDriveSupplyLimitAmps = Constants.SwerveConstants.kDriveSupplyLimitAmps;
+  private double activeVoltageSlewScale = 1.0;
+
   private final DriveVoltageLimiter driveVoltageLimiter = new DriveVoltageLimiter(
       Constants.SwerveConstants.kDriveVoltageSlewRateVoltsPerSecond,
       Constants.SwerveConstants.kDriveVoltageMaxStepSeconds,
@@ -110,6 +113,29 @@ public class SwerveModule {
       turnMotor = null;
       encoder = null;
       configurationSuccessful = false;
+    }
+  }
+
+  public void applyVariablePowerLimits(double voltageSlewScale, double supplyCurrentLimitAmps) {
+    double clampedSlew = Double.isFinite(voltageSlewScale)
+        ? MathUtil.clamp(voltageSlewScale, 0.0, 1.0)
+        : 1.0;
+    this.activeVoltageSlewScale = clampedSlew;
+    driveVoltageLimiter.setRateScale(clampedSlew);
+
+    double clampedCurrent = Double.isFinite(supplyCurrentLimitAmps)
+        ? MathUtil.clamp(supplyCurrentLimitAmps, 5.0, Constants.SwerveConstants.kDriveSupplyLimitAmps)
+        : Constants.SwerveConstants.kDriveSupplyLimitAmps;
+
+    if (driveMotor != null && configurationSuccessful
+        && Math.abs(clampedCurrent - activeDriveSupplyLimitAmps) >= Constants.PowerManagementConstants.kCurrentLimitUpdateThresholdAmps) {
+      TalonFXConfiguration updated = motorConfig(true);
+      updated.CurrentLimits.SupplyCurrentLimit = clampedCurrent;
+      updated.CurrentLimits.SupplyCurrentLowerLimit = clampedCurrent;
+      StatusCode status = driveMotor.getConfigurator().apply(updated.CurrentLimits);
+      if (status.isOK()) {
+        activeDriveSupplyLimitAmps = clampedCurrent;
+      }
     }
   }
 
@@ -151,6 +177,7 @@ public class SwerveModule {
     turnControllerInitialized = false;
     turnWithinTolerance = false;
     turnOptimizationReversed = false;
+    activeDriveSupplyLimitAmps = Constants.SwerveConstants.kDriveSupplyLimitAmps;
     driveMotor.hasResetOccurred();
     turnMotor.hasResetOccurred();
     encoder.hasResetOccurred();
@@ -613,6 +640,8 @@ public class SwerveModule {
     SmartDashboard.putString(name + "/LastControlError", lastControlError);
     SmartDashboard.putNumber(name + "/DeviceResetCount", deviceResetCount);
     SmartDashboard.putBoolean(name + "/OptimizationReversed", turnOptimizationReversed);
+    SmartDashboard.putNumber(name + "/ActiveDriveSupplyLimitAmps", activeDriveSupplyLimitAmps);
+    SmartDashboard.putNumber(name + "/ActiveVoltageSlewScale", activeVoltageSlewScale);
     double measuredSpeed = Double.NaN;
     if (speedReady()) {
       measuredSpeed = getSpeed();

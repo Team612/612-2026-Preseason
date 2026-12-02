@@ -5,12 +5,12 @@ import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.geometry.Transform3d;
+import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.geometry.Translation3d;
+import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.math.util.Units;
-import edu.wpi.first.math.geometry.Translation2d;
-import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 
 public final class Constants {
 
@@ -108,6 +108,32 @@ public final class Constants {
     public static final double kMaxLimiterStepSeconds = 0.04;
 
     private OperatorConstants() {
+    }
+  }
+
+  public static final class PowerManagementConstants {
+
+    // Minimum fraction of normal swerve rate/current budget preserved under heavy other loads
+    public static final double kMinSwervePowerScale = 0.25;
+
+    // Minimum fraction of normal drive supply current limit allowed when throttled
+    public static final double kMinDriveSupplyCurrentScale = 0.45;
+
+    // Minimum fraction of normal acceleration slew rate allowed when throttled
+    public static final double kMinAccelerationSlewScale = 0.25;
+
+    // Minimum fraction of normal voltage slew rate allowed when throttled
+    public static final double kMinVoltageSlewScale = 0.30;
+
+    // Battery voltage thresholds for proactive sag/brownout protection
+    public static final double kNominalBatteryVolts = 12.6;
+    public static final double kLowBatteryThresholdVolts = 10.8;
+    public static final double kCriticalBatteryVolts = 9.5;
+
+    // Minimum delta in supply current limit before re-applying TalonFX config
+    public static final double kCurrentLimitUpdateThresholdAmps = 2.0;
+
+    private PowerManagementConstants() {
     }
   }
 

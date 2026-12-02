@@ -56,16 +56,19 @@ public class SwerveDrive extends Command {
   @Override
   public void execute() {
     double forward = forwardSupplier.getAsDouble();
-
     double strafe = strafeSupplier.getAsDouble();
     double rotation = rotationSupplier.getAsDouble();
     boolean controllerConnected = controllerConnectedSupplier.getAsBoolean();
+
+    double accelScale = swerve.getAccelerationSlewScale();
+    inputLimiter.setAccelerationRateScale(accelScale);
 
     SmartDashboard.putBoolean("Drive/FieldRelativeMode", fieldRelativeMode);
     SmartDashboard.putBoolean("Drive/ControllerConnected", controllerConnected);
     SmartDashboard.putNumber("Drive/ForwardInput", forward);
     SmartDashboard.putNumber("Drive/StrafeInput", strafe);
     SmartDashboard.putNumber("Drive/RotationInput", rotation);
+    SmartDashboard.putNumber("Drive/VariableAccelScale", inputLimiter.getAccelerationRateScale());
 
     String blockedReason = getBlockedReason(forward, strafe, rotation, controllerConnected);
     if (blockedReason != null) {

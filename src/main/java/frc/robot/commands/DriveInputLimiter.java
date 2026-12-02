@@ -1,5 +1,3 @@
-
-
 package frc.robot.commands;
 
 import edu.wpi.first.math.MathUtil;
@@ -11,6 +9,19 @@ import frc.robot.Constants;
 final class DriveInputLimiter {
   private Translation2d limitedTranslation = new Translation2d();
   private double limitedRotation;
+  private double accelerationRateScale = 1.0;
+
+  void setAccelerationRateScale(double scale) {
+    if (!Double.isFinite(scale)) {
+      this.accelerationRateScale = 0.0;
+      return;
+    }
+    this.accelerationRateScale = MathUtil.clamp(scale, 0.0, 1.0);
+  }
+
+  double getAccelerationRateScale() {
+    return accelerationRateScale;
+  }
 
   ChassisSpeeds calculate(double forward, double strafe, double rotation, double elapsedSeconds) {
     if (!Double.isFinite(forward) || !Double.isFinite(strafe)
@@ -62,21 +73,23 @@ final class DriveInputLimiter {
         && dot >= 0.0 && Math.abs(cross) < 1e-9;
     boolean rotationBraking = Math.abs(rotation) <= Math.abs(limitedRotation)
         && rotation * limitedRotation >= 0.0;
+
+    double accelScale = Math.max(0.05, accelerationRateScale);
     double translationRate;
     if (translationBraking) {
       translationRate = Constants.OperatorConstants.kTranslationReleaseSlewRatePerSecond;
     } else {
-      translationRate = Constants.OperatorConstants.kTranslationSlewRatePerSecond;
+      translationRate = Constants.OperatorConstants.kTranslationSlewRatePerSecond * accelScale;
     }
     double rotationRate;
     if (rotationBraking) {
       rotationRate = Constants.OperatorConstants.kRotationReleaseSlewRatePerSecond;
     } else {
-      rotationRate = Constants.OperatorConstants.kRotationSlewRatePerSecond;
+      rotationRate = Constants.OperatorConstants.kRotationSlewRatePerSecond * accelScale;
     }
     double rotationChange = rotation - limitedRotation;
-    double translationSeconds = change.getNorm() / translationRate;
-    double rotationSeconds = Math.abs(rotationChange) / rotationRate;
+    double translationSeconds = translationRate > 0.0 ? change.getNorm() / translationRate : 0.0;
+    double rotationSeconds = rotationRate > 0.0 ? Math.abs(rotationChange) / rotationRate : 0.0;
     // Share acceleration brake independently
     double translationAccelerationSeconds;
     if (translationBraking) {
@@ -126,6 +139,9 @@ final class DriveInputLimiter {
   }
 
   void rotateReferenceFrame(Rotation2d rotation) {
+    if (rotation == null || !Double.isFinite(rotation.getRadians())) {
+      return;
+    }
     Translation2d scaled = new Translation2d(
         limitedTranslation.getX() * Constants.OperatorConstants.kForwardSpeedScale,
         limitedTranslation.getY() * Constants.OperatorConstants.kStrafeSpeedScale).rotateBy(rotation);

@@ -1,5 +1,6 @@
 package frc.robot;
 
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.wpilibj.DataLogManager;
 import edu.wpi.first.wpilibj.DriverStation;
@@ -39,6 +40,10 @@ public class RobotContainer {
     DataLogManager.start();
     DriverStation.startDataLog(DataLogManager.getLog());
 
+    // 0.0 = no external mechanism load (100% swerve power available); 1.0 = max external load
+    SmartDashboard.putNumber("Power/ExternalLoadOverride", 0.0);
+    swerve.setExternalLoadSupplier(this::computeExternalLoadDemand);
+
     autonomousChooser.setDefaultOption("Do nothing", "NONE");
     autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", "FORWARD");
     autonomousChooser.addOption("Direct tag sequence (clear field only)", "TAG_SEQUENCE");
@@ -77,6 +82,14 @@ public class RobotContainer {
     driverController.rightBumper()
         .and(DriverStation::isTeleopEnabled)
         .onTrue(Commands.runOnce(swerveDrive::toggleDriveMode));
+  }
+
+  private double computeExternalLoadDemand() {
+    double manualLoad = SmartDashboard.getNumber("Power/ExternalLoadOverride", 0.0);
+    if (!Double.isFinite(manualLoad)) {
+      return 0.0;
+    }
+    return MathUtil.clamp(manualLoad, 0.0, 1.0);
   }
 
   public Command faceTag(int tagId) {

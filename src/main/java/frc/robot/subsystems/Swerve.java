@@ -1,6 +1,7 @@
 package frc.robot.subsystems;
 
 import com.ctre.phoenix6.hardware.Pigeon2;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
@@ -17,6 +18,7 @@ import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import com.ctre.phoenix6.SignalLogger;
 import frc.robot.Telemetry;
 import java.util.Optional;
+import java.util.function.DoubleSupplier;
 import static edu.wpi.first.units.Units.*;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
@@ -45,6 +47,13 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   private double lastFieldFix = Double.NEGATIVE_INFINITY;
   private double odometryStarted = Double.POSITIVE_INFINITY;
 
+  private DoubleSupplier externalLoadSupplier = () -> 0.0;
+  private double activeExternalLoad;
+  private double activeSwervePowerScale = 1.0;
+  private double activeAccelerationSlewScale = 1.0;
+  private double activeVoltageSlewScale = 1.0;
+  private double activeDriveSupplyLimitAmps = Constants.SwerveConstants.kDriveSupplyLimitAmps;
+
   public edu.wpi.first.wpilibj.smartdashboard.Field2d getField() {
     return field;
   }
@@ -56,6 +65,89 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   public boolean hasFieldPose() {
     return odometryInitialized && isReady()
         && Timer.getFPGATimestamp() - lastFieldFix < Constants.VisionConstants.kFieldPoseMaxAgeSeconds;
+  }
+
+  public void setExternalLoadSupplier(DoubleSupplier externalLoadSupplier) {
+    if (externalLoadSupplier != null) {
+      this.externalLoadSupplier = externalLoadSupplier;
+    } else {
+      this.externalLoadSupplier = () -> 0.0;
+    }
+  }
+
+  public double getExternalLoadDemand() {
+    double raw = 0.0;
+    try {
+      raw = externalLoadSupplier.getAsDouble();
+    } catch (RuntimeException ex) {
+      return 0.0;
+    }
+    if (!Double.isFinite(raw)) {
+      return 0.0;
+    }
+    return MathUtil.clamp(raw, 0.0, 1.0);
+  }
+
+  public double getAvailableSwervePowerScale() {
+    return activeSwervePowerScale;
+  }
+
+  public double getAccelerationSlewScale() {
+    return activeAccelerationSlewScale;
+  }
+
+  public double getVoltageSlewScale() {
+    return activeVoltageSlewScale;
+  }
+
+  private void updatePowerAllocation() {
+    double externalLoad = getExternalLoadDemand();
+    double remainingBudget = MathUtil.clamp(1.0 - externalLoad, 0.0, 1.0);
+
+    double batteryVolts = RobotController.getBatteryVoltage();
+    double voltageScale = 1.0;
+    if (Double.isFinite(batteryVolts)) {
+      if (batteryVolts <= Constants.PowerManagementConstants.kCriticalBatteryVolts) {
+        voltageScale = Constants.PowerManagementConstants.kMinSwervePowerScale;
+      } else if (batteryVolts < Constants.PowerManagementConstants.kLowBatteryThresholdVolts) {
+        double span = Constants.PowerManagementConstants.kLowBatteryThresholdVolts
+            - Constants.PowerManagementConstants.kCriticalBatteryVolts;
+        double t = span > 1e-6
+            ? (batteryVolts - Constants.PowerManagementConstants.kCriticalBatteryVolts) / span
+            : 0.0;
+        voltageScale = MathUtil.interpolate(
+            Constants.PowerManagementConstants.kMinSwervePowerScale, 1.0, t);
+      }
+    }
+    if (RobotController.isBrownedOut()) {
+      voltageScale = Math.min(voltageScale, Constants.PowerManagementConstants.kMinSwervePowerScale);
+    }
+
+    double combinedShare = MathUtil.clamp(
+        remainingBudget * voltageScale,
+        Constants.PowerManagementConstants.kMinSwervePowerScale,
+        1.0);
+
+    double accelScale = MathUtil.interpolate(
+        Constants.PowerManagementConstants.kMinAccelerationSlewScale, 1.0, combinedShare);
+    double voltScale = MathUtil.interpolate(
+        Constants.PowerManagementConstants.kMinVoltageSlewScale, 1.0, combinedShare);
+    double supplyLimit = MathUtil.interpolate(
+        Constants.SwerveConstants.kDriveSupplyLimitAmps
+            * Constants.PowerManagementConstants.kMinDriveSupplyCurrentScale,
+        Constants.SwerveConstants.kDriveSupplyLimitAmps,
+        combinedShare);
+
+    activeExternalLoad = externalLoad;
+    activeSwervePowerScale = combinedShare;
+    activeAccelerationSlewScale = MathUtil.clamp(accelScale, 0.05, 1.0);
+    activeVoltageSlewScale = MathUtil.clamp(voltScale, 0.05, 1.0);
+    activeDriveSupplyLimitAmps = MathUtil.clamp(
+        supplyLimit, 5.0, Constants.SwerveConstants.kDriveSupplyLimitAmps);
+
+    for (SwerveModule module : modules) {
+      module.applyVariablePowerLimits(activeVoltageSlewScale, activeDriveSupplyLimitAmps);
+    }
   }
 
   private final Telemetry telemetry = new Telemetry(Constants.SwerveConstants.kMaxSpeedMetersPerSecond);
@@ -135,9 +227,11 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     odometry = new SwerveDrivePoseEstimator(KINEMATICS, initialHeading, initialPositions, new Pose2d(),
         Constants.VisionConstants.kOdometryStdDevs, Constants.VisionConstants.kMultiTagStdDevs);
     SmartDashboard.putData("Field", field);
+    updatePowerAllocation();
   }
 
   public boolean drive(ChassisSpeeds robotRelativeSpeeds) {
+    updatePowerAllocation();
     if (DriverStation.isDisabled() || !isReady()
         || !validGeometry() || !validSpeeds(robotRelativeSpeeds)) {
       stop();
@@ -561,6 +655,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     for (SwerveModule module : modules) {
       module.periodic();
     }
+    updatePowerAllocation();
     if (DriverStation.isDisabled() || !isReady()) {
       stop();
     }
@@ -617,6 +712,11 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     if (telemetryCycleCount % 5 != 0) {
       return;
     }
+    SmartDashboard.putNumber("Power/ExternalLoadDemand", activeExternalLoad);
+    SmartDashboard.putNumber("Power/SwervePowerScale", activeSwervePowerScale);
+    SmartDashboard.putNumber("Power/AccelerationSlewScale", activeAccelerationSlewScale);
+    SmartDashboard.putNumber("Power/VoltageSlewScale", activeVoltageSlewScale);
+    SmartDashboard.putNumber("Power/ActiveDriveSupplyLimitAmps", activeDriveSupplyLimitAmps);
     SmartDashboard.putNumber("Swerve/CommandedVxMetersPerSecond", commandedSpeeds.vxMetersPerSecond);
     SmartDashboard.putNumber("Swerve/CommandedVyMetersPerSecond", commandedSpeeds.vyMetersPerSecond);
     SmartDashboard.putNumber("Swerve/CommandedOmegaRadiansPerSecond", commandedSpeeds.omegaRadiansPerSecond);
