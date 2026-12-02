@@ -29,7 +29,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldDrive {
-  // Module order FL FR RL RR
+
   private static final SwerveDriveKinematics KINEMATICS = Constants.swerveKinematics;
 
   private final SwerveModule[] modules;
@@ -137,7 +137,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     SmartDashboard.putData("Field", field);
   }
 
-   // Robot relative speeds stop on rejection
   public boolean drive(ChassisSpeeds robotRelativeSpeeds) {
     if (DriverStation.isDisabled() || !isReady()
         || !validGeometry() || !validSpeeds(robotRelativeSpeeds)) {
@@ -159,7 +158,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     }
     return true;
   }
-  /** Preserve direction when limiting speed */
+
   private static SwerveModuleState[] getWheelStates(ChassisSpeeds speeds) {
 
     double low = 0.0;
@@ -206,7 +205,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     }
   }
 
-  /** Teleop alliance frame Auto field frame */
   public boolean driveOperatorRelative(ChassisSpeeds speeds) {
     Rotation2d heading = getOperatorRelativeHeading();
     if (heading == null || !validSpeeds(speeds)) {
@@ -242,7 +240,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     return true;
   }
 
-  /** FPGA epoch timestamps */
   public void addVisionMeasurement(Pose2d pose, double timestampSeconds) {
     addVisionMeasurement(pose, timestampSeconds, Constants.VisionConstants.kMultiTagStdDevs);
   }
@@ -261,7 +258,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
         return;
       }
     }
-    // Seed field pose then fuse vision
+
     if (!Double.isFinite(lastFieldFix)) {
       var historical = odometry.sampleAt(timestampSeconds);
       Rotation2d heading = readHeading();
@@ -295,7 +292,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     }
   }
 
-  /** Test only stop all modules on failure */
   public Command sysId(boolean steer, boolean dynamic, SysIdRoutine.Direction direction) {
     String name;
     if (steer) {
@@ -417,7 +413,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     lastTelemetryTimestamp = now;
   }
 
-  /** Driver relative yaw null if unavailable */
   private Rotation2d readHeading() {
     Rotation2d rawHeading = readRawHeading();
     if (headingResetRequired || rawHeading == null) {
@@ -447,7 +442,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     return readHeading() != null;
   }
 
-  /** Reset driver forward only while stopped */
   public void resetHeading() {
     if (!isStopped()) {
       DriverStation.reportWarning("Stop before resetting heading.", false);
@@ -465,7 +459,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     lastFieldFix = Double.NEGATIVE_INFINITY;
   }
 
-  /** Set field pose only while stopped */
   public boolean resetFieldPose(Pose2d pose) {
     if (pose == null || !Double.isFinite(pose.getX()) || !Double.isFinite(pose.getY())
         || !Double.isFinite(pose.getRotation().getRadians()) || !isStopped()) {

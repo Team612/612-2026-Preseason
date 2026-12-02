@@ -8,12 +8,10 @@ import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import frc.robot.Constants.VisionConstants;
 
-/** Blue origin coordinates */
 public final class TagNavigation {
   private TagNavigation() {
   }
 
-  /** Distance out of tag Left robot left facing tag */
   public static Pose2d alignmentPose(Pose2d tag, double distance, double left) {
     if (!Double.isFinite(distance) || distance <= 0 || !Double.isFinite(left)) {
       throw new IllegalArgumentException("Tag distance must be positive and offsets finite");
@@ -29,7 +27,6 @@ public final class TagNavigation {
     return delta.getAngle();
   }
 
-  /** Use fused heading for field control */
   public static ChassisSpeeds speeds(Pose2d robot, Pose2d target, boolean rotateOnly) {
     Translation2d error = target.getTranslation().minus(robot.getTranslation());
     Translation2d velocity = error.times(VisionConstants.TRANSLATION_KP);

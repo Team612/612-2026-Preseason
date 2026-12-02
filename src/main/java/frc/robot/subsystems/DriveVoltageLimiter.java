@@ -31,7 +31,7 @@ final class DriveVoltageLimiter {
     timestamp = now;
     if (!Double.isFinite(targetVolts) || !Double.isFinite(elapsed)
         || elapsed < 0.0 || elapsed >= expirationSeconds) {
-      // Reset ramp after watchdog gaps
+
       voltage = 0.0;
       return voltage;
     }

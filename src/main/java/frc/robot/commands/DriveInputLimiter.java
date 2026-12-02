@@ -39,7 +39,6 @@ final class DriveInputLimiter {
     }
     rotation = MathUtil.applyDeadband(MathUtil.clamp(rotation, -1.0, 1.0), deadband);
 
-    // Keep history within wheel limits
     double radius = Math.hypot(Constants.SwerveConstants.kWheelBaseMeters / 2.0,
         Constants.SwerveConstants.kTrackWidthMeters / 2.0);
     double translationDemand = Math.hypot(forward * Constants.OperatorConstants.kForwardSpeedScale,
@@ -126,7 +125,6 @@ final class DriveInputLimiter {
     }
   }
 
-  // Rotate history with the input frame
   void rotateReferenceFrame(Rotation2d rotation) {
     Translation2d scaled = new Translation2d(
         limitedTranslation.getX() * Constants.OperatorConstants.kForwardSpeedScale,

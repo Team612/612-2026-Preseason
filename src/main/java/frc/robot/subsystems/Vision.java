@@ -64,7 +64,7 @@ public class Vision extends SubsystemBase {
 
   @Override
   public void periodic() {
-    // Drain camera queues once per loop
+
     List<PhotonPipelineResult> frontUnread = frontCamera.getAllUnreadResults();
     if (!frontUnread.isEmpty()) {
       frontLatestResult = frontUnread.get(frontUnread.size() - 1);
@@ -99,7 +99,6 @@ public class Vision extends SubsystemBase {
         continue;
       }
 
-      // Prefer multi tag fallback lowest ambiguity
       Optional<EstimatedRobotPose> visionEst = estimator.estimateCoprocMultiTagPose(result);
       if (visionEst.isEmpty()) {
         visionEst = estimator.estimateLowestAmbiguityPose(result);
@@ -113,7 +112,7 @@ public class Vision extends SubsystemBase {
           confidenceScale = 1.0;
         }
         confidenceScale = edu.wpi.first.math.MathUtil.clamp(confidenceScale, 0.2, 5.0);
-        // Never scale rejected measurements
+
         if (stdDevs.get(0, 0) < Double.MAX_VALUE) {
           stdDevs = stdDevs.times(confidenceScale);
         }
@@ -134,7 +133,6 @@ public class Vision extends SubsystemBase {
     return lastTimestamp;
   }
 
-  /** Uncertainty follows tag count and range */
   private Matrix<N3, N1> calculateStdDevs(
       EstimatedRobotPose estimatedPose, List<PhotonTrackedTarget> targets) {
     int numTags = 0;
@@ -176,7 +174,6 @@ public class Vision extends SubsystemBase {
       baseStdDevs = VisionConstants.kSingleTagStdDevs;
     }
 
-    // Uncertainty grows with range squared
     double scale = 1.0 + (avgDist * avgDist / 30.0);
     return baseStdDevs.times(scale);
   }
@@ -219,7 +216,6 @@ public class Vision extends SubsystemBase {
     return -1;
   }
 
-  /** Front target 1 selects best */
   public Optional<PhotonTrackedTarget> getFrontTarget(int tagId) {
     if (!frontHasTarget()) {
       return Optional.empty();
@@ -235,7 +231,6 @@ public class Vision extends SubsystemBase {
     return Optional.empty();
   }
 
-  /** Back target 1 selects best */
   public Optional<PhotonTrackedTarget> getBackTarget(int tagId) {
     if (!backHasTarget()) {
       return Optional.empty();

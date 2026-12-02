@@ -47,7 +47,6 @@ public class SwerveDrive extends Command {
     addRequirements(this.swerve);
   }
 
-  /** Require neutral at startup */
   @Override
   public void initialize() {
     hardwareBlocked = false;
@@ -70,7 +69,7 @@ public class SwerveDrive extends Command {
 
     String blockedReason = getBlockedReason(forward, strafe, rotation, controllerConnected);
     if (blockedReason != null) {
-      // Fresh neutral after reconnect retain through faults
+
       boolean trustedInput = DriverStation.isTeleopEnabled() && controllerConnected
           && Double.isFinite(forward) && Double.isFinite(strafe) && Double.isFinite(rotation);
       if (!hardwareBlocked || !trustedInput) {
@@ -93,7 +92,7 @@ public class SwerveDrive extends Command {
     double loopGap = Timer.getFPGATimestamp() - lastLimiterTimestampSeconds;
     SmartDashboard.putNumber("Drive/LoopElapsedSeconds", loopGap);
     if (loopGap >= Constants.SwerveConstants.kMotorSafetyExpirationSeconds) {
-      // Reset ramps after watchdog gaps
+
       loopGapCount++;
       SmartDashboard.putNumber("Drive/LoopGapCount", loopGapCount);
       SmartDashboard.putString("Drive/LastBlockedReason", "Drive loop gap: ramp restarted");
@@ -135,7 +134,6 @@ public class SwerveDrive extends Command {
     }
   }
 
-  /** Preserve demand across frame changes */
   public void toggleDriveMode() {
     var heading = swerve.getOperatorRelativeHeading();
     if (!fieldRelativeMode && heading == null) {
@@ -149,14 +147,13 @@ public class SwerveDrive extends Command {
         inputLimiter.rotateReferenceFrame(heading);
       }
     } else {
-      // Allow robot mode without heading
+
       resetLimiters();
     }
     fieldRelativeMode = !fieldRelativeMode;
     SmartDashboard.putBoolean("Drive/FieldRelativeMode", fieldRelativeMode);
   }
 
-  // Require neutral for heading resets and SysId
   public boolean controlsNeutral() {
     double forward = forwardSupplier.getAsDouble();
     double strafe = strafeSupplier.getAsDouble();
