@@ -8,82 +8,128 @@ import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
-import frc.robot.commands.AprilTagAlignment;
+import frc.robot.commands.FieldTagNavigation;
 import frc.robot.commands.SwerveDrive;
 import frc.robot.subsystems.Swerve;
 import frc.robot.subsystems.Vision;
 
-// Connects the controller, drive command, and driver buttons
 public class RobotContainer {
-  // drivetrain subsystem
-  private final Swerve swerve = new Swerve();
-  private final Vision vision = new Vision((pose, timestamp, stdDevs)->{});
-  
-  private final SendableChooser<String> autonomousChooser = new SendableChooser<>();
-      private final int[] idSequence = {9, 18, 10, 26, 25};
 
-  // Xbox controller on the configured Driver Station USB port on da right side
+  private final Swerve swerve = new Swerve();
+  private final Vision vision = new Vision((pose, timestamp, stdDevs) -> {
+    swerve.addVisionMeasurement(pose, timestamp, stdDevs);
+  });
+
+  private final SendableChooser<String> autonomousChooser = new SendableChooser<>();
+      private final int[] idSequence = {25, 26};
+
   private final CommandXboxController driverController =
       new CommandXboxController(Constants.OperatorConstants.kDriverControllerPort);
-  // Default command that continuously reads the driver axes in teleop mode, need to config further later
+
   private final SwerveDrive swerveDrive =
       new SwerveDrive(
           swerve,
-          // Each () -> expression reads the live axis when the command asks for it.
-          // Xbox axes are negated: forward, left, and counterclockwise es positivo
-          () -> -driverController.getLeftY(),
-          () -> -driverController.getLeftX(),
-          () -> -driverController.getRightX(),
-          () -> driverController.getHID().isConnected());
+          // Axes forward left counterclockwise
+          () -> {
+            return -driverController.getLeftY();
+          },
+          () -> {
+            return -driverController.getLeftX();
+          },
+          () -> {
+            return -driverController.getRightX();
+          },
+          () -> {
+            return driverController.getHID().isConnected();
+          });
 
-  // Installs the default drive command and binds mode switching and heading reset buttons
     public RobotContainer() {
         DataLogManager.start();
         DriverStation.startDataLog(DataLogManager.getLog());
 
         autonomousChooser.setDefaultOption("Do nothing", "NONE");
         autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", "FORWARD");
-        autonomousChooser.addOption("Align Tag Sequence (25 -> 10)", "TAG_SEQUENCE");
+        autonomousChooser.addOption("Direct tag sequence (clear field only)", "TAG_SEQUENCE");
         SmartDashboard.putData("Auto/Mode", autonomousChooser);
 
+        for (int id = 1; id <= 32; id++) {
+            final int tagId = id;
+            vision.getTagPose(id).ifPresent(pose -> {
+              swerve.getField().getObject("Tag" + tagId).setPose(pose.toPose2d());
+            });
+        }
         swerve.setDefaultCommand(swerveDrive);
 
         driverController.x()
-            .and(this::teleopControllerReady)
+            .and(() -> {
+              return teleopControllerReady();
+            })
             .toggleOnTrue(
-                new AprilTagAlignment(swerve, vision, 25)
-                    .until(() -> !teleopControllerReady()));
+                alignToTag(25, 1.0, 0.5)
+                    .until(() -> {
+                      return !teleopControllerReady();
+                    }));
 
         driverController.y()
-            .and(this::teleopControllerReady)
+            .and(() -> {
+              return teleopControllerReady();
+            })
             .toggleOnTrue(
                 runTagSequence(idSequence)
-                    .until(() -> !teleopControllerReady()));
+                    .until(() -> {
+                      return !teleopControllerReady();
+                    }));
+
+        driverController.a()
+            .and(() -> {
+              return teleopControllerReady();
+            })
+            .toggleOnTrue(
+                faceTag(25)
+                    .until(() -> {
+                      return !teleopControllerReady();
+                    }));
 
         driverController.leftBumper()
-            .and(() -> DriverStation.isDisabled() || DriverStation.isTeleopEnabled())
-            .onTrue(Commands.runOnce(this::resetHeadingWhenNeutral).ignoringDisable(true));
+            .and(() -> {
+              return DriverStation.isDisabled() || DriverStation.isTeleopEnabled();
+            })
+            .onTrue(Commands.runOnce(() -> {
+              resetHeadingWhenNeutral();
+            }).ignoringDisable(true));
 
         driverController.rightBumper()
-            .and(DriverStation::isTeleopEnabled)
-            .onTrue(Commands.runOnce(swerveDrive::toggleDriveMode));
+            .and(() -> {
+              return DriverStation.isTeleopEnabled();
+            })
+            .onTrue(Commands.runOnce(() -> {
+              swerveDrive.toggleDriveMode();
+            }));
     }
 
-    public Command spinAndAlignToTag(int targetTagId) {
-        return swerve
-            .run(() -> swerve.drive(new ChassisSpeeds(0.0, 0.0, 0.8)))
-            .until(() -> vision.getFrontCamera().isConnected()
-                      && vision.getFrontTarget(targetTagId).isPresent())
-            .finallyDo(swerve::stop)
-            .andThen(new AprilTagAlignment(swerve, vision, targetTagId));
+    public Command faceTag(int tagId) {
+        return new FieldTagNavigation(swerve, vision, tagId, true, 1.0, 0.0);
     }
 
+    public FieldTagNavigation alignToTag(int tagId, double distance, double left) {
+        return new FieldTagNavigation(swerve, vision, tagId, false, distance, left);
+    }
+
+    /** Clear routes only abort on failure */
     public Command runTagSequence(int[] tagIds) {
-        Command sequence = Commands.none();
-        for (int id : tagIds) {
-            sequence = sequence.andThen(spinAndAlignToTag(id));
+        return tagSequence(tagIds.clone(), 0).finallyDo(() -> {
+          swerve.stop();
+        });
+    }
+
+    private Command tagSequence(int[] tagIds, int index) {
+        if (index >= tagIds.length) {
+          return Commands.none();
         }
-        return sequence.finallyDo(swerve::stop);
+        var leg = alignToTag(tagIds[index], 1.0, 0.5);
+        return leg.andThen(tagSequence(tagIds, index + 1).onlyIf(() -> {
+          return leg.succeeded();
+        }));
     }
 
     private void resetHeadingWhenNeutral() {
@@ -107,20 +153,31 @@ public class RobotContainer {
 
         if ("TAG_SEQUENCE".equals(selected)) {
             return runTagSequence(idSequence)
-                .until(() -> !DriverStation.isAutonomousEnabled() || !swerve.isReady())
-                .finallyDo(swerve::stop);
+                .until(() -> {
+                  return !DriverStation.isAutonomousEnabled() || !swerve.isReady();
+                })
+                .finallyDo(() -> {
+                  swerve.stop();
+                });
         }
 
         if ("FORWARD".equals(selected)) {
             return swerve
-                .run(() -> swerve.drive(new ChassisSpeeds(0.5, 0.0, 0.0)))
+                .run(() -> {
+                  swerve.drive(new ChassisSpeeds(0.5, 0.0, 0.0));
+                })
                 .withTimeout(5.0)
-                .until(() -> !DriverStation.isAutonomousEnabled() || !swerve.isReady())
-                .finallyDo(swerve::stop);
+                .until(() -> {
+                  return !DriverStation.isAutonomousEnabled() || !swerve.isReady();
+                })
+                .finallyDo(() -> {
+                  swerve.stop();
+                });
         }
 
-        return swerve.runOnce(swerve::stop);
+        return swerve.runOnce(() -> {
+          swerve.stop();
+        });
     }
-
 
 }

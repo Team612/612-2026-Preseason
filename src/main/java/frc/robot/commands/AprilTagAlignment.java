@@ -263,8 +263,8 @@ public class AprilTagAlignment extends Command {
         double speed = Math.hypot(vx, vy);
 
         if (speed > 0.40) {
-            vx *= 0.40 / speed;
-            vy *= 0.40 / speed;
+            vx = vx * (0.40 / speed);
+            vy = vy * (0.40 / speed);
         }
 
         publishErrors(errorX, errorY, bearing);

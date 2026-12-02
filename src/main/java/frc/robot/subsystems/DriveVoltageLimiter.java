@@ -3,7 +3,6 @@ package frc.robot.subsystems;
 import edu.wpi.first.math.MathUtil;
 import java.util.function.DoubleSupplier;
 
-/** Per-module voltage history, with bounded elapsed time and watchdog-gap recovery. */
 final class DriveVoltageLimiter {
   private final double rate;
   private final double maxStepSeconds;
@@ -32,7 +31,7 @@ final class DriveVoltageLimiter {
     timestamp = now;
     if (!Double.isFinite(targetVolts) || !Double.isFinite(elapsed)
         || elapsed < 0.0 || elapsed >= expirationSeconds) {
-      // A watchdog may have neutralized the motor. Never resume from stale output history.
+      // Reset ramp after watchdog gaps
       voltage = 0.0;
       return voltage;
     }
@@ -45,7 +44,7 @@ final class DriveVoltageLimiter {
     return voltage;
   }
 
-  /** Explicit stops bypass the ramp and clear both output and elapsed-time history. */
+  /** Stops bypass the ramp */
   void reset() {
     voltage = 0.0;
     timestamp = clock.getAsDouble();

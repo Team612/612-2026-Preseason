@@ -34,46 +34,47 @@ public class Vision extends SubsystemBase {
   private final PhotonPoseEstimator backPoseEstimator;
   private final VisionMeasurementConsumer measurementConsumer;
 
+  private double frontTimestamp = -1;
+  private double backTimestamp = -1;
+
   private PhotonPipelineResult frontLatestResult = new PhotonPipelineResult();
   private PhotonPipelineResult backLatestResult = new PhotonPipelineResult();
   private Pose2d latestEstimatedPose = new Pose2d();
 
-  /**
-   * Creates the Vision subsystem for 2026 REBUILT using WPILib 2026 + PhotonVision 2026 APIs.
-   *
-   * @param measurementConsumer Callback to feed vision estimates into your SwerveDrivePoseEstimator
-   *     (pass `swerve::addVisionMeasurement` if supported, or `(pose, ts, std) -> {}`).
-   */
   public Vision(VisionMeasurementConsumer measurementConsumer) {
-    this.measurementConsumer =
-        measurementConsumer != null ? measurementConsumer : (pose, ts, std) -> {};
+    if (measurementConsumer != null) {
+      this.measurementConsumer = measurementConsumer;
+    } else {
+      this.measurementConsumer = (pose, ts, std) -> {
+      };
+    }
 
-    // Use k2026RebuiltWelded (default) or k2026RebuiltAndymark depending on event field type
+    // Match the event layout
     this.fieldLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded);
 
     this.frontCamera = new PhotonCamera(VisionConstants.kFrontCameraName);
     this.backCamera = new PhotonCamera(VisionConstants.kBackCameraName);
 
-    // 2026 PhotonPoseEstimator constructor takes (AprilTagFieldLayout, Transform3d)
     this.frontPoseEstimator =
         new PhotonPoseEstimator(fieldLayout, VisionConstants.kRobotToFrontCam);
+    SmartDashboard.putNumber("Vision/StdDevScale", 1.0);
     this.backPoseEstimator =
         new PhotonPoseEstimator(fieldLayout, VisionConstants.kRobotToBackCam);
   }
 
   @Override
   public void periodic() {
-    // Drain the unread result queues once per loop so commands don't steal frames from pose estimation
+    // Drain camera queues once per loop
     List<PhotonPipelineResult> frontUnread = frontCamera.getAllUnreadResults();
     if (!frontUnread.isEmpty()) {
       frontLatestResult = frontUnread.get(frontUnread.size() - 1);
-      processCameraResults(frontUnread, frontPoseEstimator);
+      frontTimestamp = processCameraResults(frontUnread, frontPoseEstimator, frontTimestamp);
     }
 
     List<PhotonPipelineResult> backUnread = backCamera.getAllUnreadResults();
     if (!backUnread.isEmpty()) {
       backLatestResult = backUnread.get(backUnread.size() - 1);
-      processCameraResults(backUnread, backPoseEstimator);
+      backTimestamp = processCameraResults(backUnread, backPoseEstimator, backTimestamp);
     }
 
     SmartDashboard.putBoolean("Vision/FrontConnected", frontCamera.isConnected());
@@ -84,14 +85,21 @@ public class Vision extends SubsystemBase {
     SmartDashboard.putNumber("Vision/BackBestTagId", getBackBestTagId());
   }
 
-  private void processCameraResults(
-      List<PhotonPipelineResult> results, PhotonPoseEstimator estimator) {
+  private double processCameraResults(
+      List<PhotonPipelineResult> results, PhotonPoseEstimator estimator, double lastTimestamp) {
     for (PhotonPipelineResult result : results) {
+      double timestamp = result.getTimestampSeconds();
+      double age = edu.wpi.first.wpilibj.Timer.getFPGATimestamp() - timestamp;
+      if (!Double.isFinite(timestamp) || timestamp <= lastTimestamp || age < 0
+          || age > VisionConstants.MAX_FRAME_AGE) {
+        continue;
+      }
+      lastTimestamp = timestamp;
       if (!result.hasTargets()) {
         continue;
       }
 
-      // 2026 PhotonVision API: prefer coprocessor MultiTag, fall back to Lowest Ambiguity
+      // Prefer multi tag fallback lowest ambiguity
       Optional<EstimatedRobotPose> visionEst = estimator.estimateCoprocMultiTagPose(result);
       if (visionEst.isEmpty()) {
         visionEst = estimator.estimateLowestAmbiguityPose(result);
@@ -99,21 +107,34 @@ public class Vision extends SubsystemBase {
 
       if (visionEst.isPresent()) {
         EstimatedRobotPose est = visionEst.get();
-        Matrix<N3, N1> stdDevs = calculateStdDevs(est, result.getTargets());
-
-        // Reject high-ambiguity single-tag estimates
+        Matrix<N3, N1> stdDevs = calculateStdDevs(est, est.targetsUsed);
+        double confidenceScale = SmartDashboard.getNumber("Vision/StdDevScale", 1.0);
+        if (!Double.isFinite(confidenceScale)) {
+          confidenceScale = 1.0;
+        }
+        confidenceScale = edu.wpi.first.math.MathUtil.clamp(confidenceScale, 0.2, 5.0);
+        // Never scale rejected measurements
         if (stdDevs.get(0, 0) < Double.MAX_VALUE) {
+          stdDevs = stdDevs.times(confidenceScale);
+        }
+
+        Pose3d pose = est.estimatedPose;
+        if (Double.isFinite(pose.getX()) && Double.isFinite(pose.getY())
+            && Double.isFinite(pose.getZ()) && Double.isFinite(pose.getRotation().getZ())
+            && pose.getX() >= 0 && pose.getX() <= fieldLayout.getFieldLength()
+            && pose.getY() >= 0 && pose.getY() <= fieldLayout.getFieldWidth()
+            && Math.abs(pose.getZ()) <= VisionConstants.kMaxPoseHeightMeters
+            && stdDevs.get(0, 0) < Double.MAX_VALUE) {
           Pose2d estPose2d = est.estimatedPose.toPose2d();
           latestEstimatedPose = estPose2d;
           measurementConsumer.accept(estPose2d, est.timestampSeconds, stdDevs);
         }
       }
     }
+    return lastTimestamp;
   }
 
-  /**
-   * Computes dynamic measurement standard deviations based on tag count and average distance.
-   */
+  /** Uncertainty follows tag count and range */
   private Matrix<N3, N1> calculateStdDevs(
       EstimatedRobotPose estimatedPose, List<PhotonTrackedTarget> targets) {
     int numTags = 0;
@@ -125,33 +146,37 @@ public class Vision extends SubsystemBase {
         continue;
       }
       numTags++;
-      avgDist +=
-          tagPose
+      avgDist = avgDist + (tagPose
               .get()
               .toPose2d()
               .getTranslation()
-              .getDistance(estimatedPose.estimatedPose.toPose2d().getTranslation());
+              .getDistance(estimatedPose.estimatedPose.toPose2d().getTranslation()));
     }
 
     if (numTags == 0) {
       return VecBuilder.fill(Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE);
     }
 
-    avgDist /= numTags;
+    avgDist = avgDist / (numTags);
 
-    // Single-tag filtering: reject ambiguous or overly distant single-tag reads
     if (numTags == 1) {
       PhotonTrackedTarget bestTarget = targets.get(0);
-      if (bestTarget.getPoseAmbiguity() > VisionConstants.kMaxSingleTagAmbiguity
+      if (!Double.isFinite(bestTarget.getPoseAmbiguity())
+          || bestTarget.getPoseAmbiguity() < 0
+          || bestTarget.getPoseAmbiguity() > VisionConstants.kMaxSingleTagAmbiguity
           || avgDist > 4.0) {
         return VecBuilder.fill(Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE);
       }
     }
 
-    Matrix<N3, N1> baseStdDevs =
-        (numTags > 1) ? VisionConstants.kMultiTagStdDevs : VisionConstants.kSingleTagStdDevs;
+    Matrix<N3, N1> baseStdDevs;
+    if (numTags > 1) {
+      baseStdDevs = VisionConstants.kMultiTagStdDevs;
+    } else {
+      baseStdDevs = VisionConstants.kSingleTagStdDevs;
+    }
 
-    // Scale uncertainty quadratically with distance
+    // Uncertainty grows with range squared
     double scale = 1.0 + (avgDist * avgDist / 30.0);
     return baseStdDevs.times(scale);
   }
@@ -181,18 +206,20 @@ public class Vision extends SubsystemBase {
   }
 
   public int getFrontBestTagId() {
-    return frontHasTarget() ? frontLatestResult.getBestTarget().getFiducialId() : -1;
+    if (frontHasTarget()) {
+      return frontLatestResult.getBestTarget().getFiducialId();
+    }
+    return -1;
   }
 
   public int getBackBestTagId() {
-    return backHasTarget() ? backLatestResult.getBestTarget().getFiducialId() : -1;
+    if (backHasTarget()) {
+      return backLatestResult.getBestTarget().getFiducialId();
+    }
+    return -1;
   }
 
-  /**
-   * Safely retrieves a specific AprilTag target from the cached latest front camera frame.
-   *
-   * @param tagId Desired AprilTag ID, or -1 to return the best visible target.
-   */
+  /** Front target 1 selects best */
   public Optional<PhotonTrackedTarget> getFrontTarget(int tagId) {
     if (!frontHasTarget()) {
       return Optional.empty();
@@ -208,11 +235,7 @@ public class Vision extends SubsystemBase {
     return Optional.empty();
   }
 
-  /**
-   * Safely retrieves a specific AprilTag target from the cached latest back camera frame.
-   *
-   * @param tagId Desired AprilTag ID, or -1 to return the best visible target.
-   */
+  /** Back target 1 selects best */
   public Optional<PhotonTrackedTarget> getBackTarget(int tagId) {
     if (!backHasTarget()) {
       return Optional.empty();

@@ -28,43 +28,56 @@ import frc.robot.Constants;
 import java.util.HashSet;
 import java.util.Set;
 
-// Owns the four modules, gyro, kinematics, and measured robot position
-public class Swerve extends SubsystemBase {
-  // array order is front left, front right, rear left, rear right pls dont change
+public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldDrive {
+  // Module order FL FR RL RR
   private static final SwerveDriveKinematics KINEMATICS = Constants.swerveKinematics;
-  // saem array order for kinematics and odometrty
+
   private final SwerveModule[] modules;
-  // False when CAN IDs are invalid or duplicated (sanity)
+
   private final boolean hardwareEnabled;
-  // Pigeon yaw for field-relative odometry
+
   private final Pigeon2 gyro =
       new Pigeon2(Constants.SwerveConstants.kPigeonCanId, Constants.SwerveConstants.kCanBus);
-  // Estimates pose from wheel travel, yaw, and optional vision measurements.
+
   private final SwerveDrivePoseEstimator odometry;
+  private final edu.wpi.first.wpilibj.smartdashboard.Field2d field =
+      new edu.wpi.first.wpilibj.smartdashboard.Field2d();
+  private double lastFieldFix = Double.NEGATIVE_INFINITY;
+  private double odometryStarted = Double.POSITIVE_INFINITY;
+
+  public edu.wpi.first.wpilibj.smartdashboard.Field2d getField() {
+    return field;
+  }
+
+  public void setNavigationGoal(Pose2d pose) {
+    field.getObject("NavigationGoal").setPose(pose);
+  }
+
+  public boolean hasFieldPose() {
+    return odometryInitialized && isReady()
+        && Timer.getFPGATimestamp() - lastFieldFix < Constants.VisionConstants.kFieldPoseMaxAgeSeconds;
+  }
+
   private final Telemetry telemetry = new Telemetry(Constants.SwerveConstants.kMaxSpeedMetersPerSecond);
   private double lastTelemetryTimestamp;
   private boolean characterizationFailed;
   private boolean operatorPerspectiveApplied;
   private Rotation2d operatorPerspective = Rotation2d.kZero;
-  // Copy of the requested robot-relative velocity, used for stop checks and telemetry.
+
   private ChassisSpeeds commandedSpeeds = new ChassisSpeeds();
-  // Divides the main loop rate by five for dashboard update frequecy
+
   private int telemetryCycleCount;
 
-  // True after wheel positions have been synced with current odometry ref
   private boolean odometryInitialized;
-  // Applies the driver heading reset on the next valid odometry update.
+
   private boolean headingResetPending;
-  // Previous status
+
   private boolean previousModulesReady = true;
-  
-  
+
   private Rotation2d headingOffset = Rotation2d.kZero;
-  
-  
+
   private boolean headingResetRequired;
 
-  // validate can ids and create modules in array order from before
   public Swerve() {
     gyro.hasResetOccurred();
     var yawStatus = gyro.getYaw().setUpdateFrequency(
@@ -73,7 +86,7 @@ public class Swerve extends SubsystemBase {
       DriverStation.reportWarning("Pigeon yaw update configuration failed: " + yawStatus, false);
     }
     var gyroBusStatus = gyro.optimizeBusUtilization();
-    if (!gyroBusStatus.isOK()) { // houston we are NOT OKAY MAYDAY
+    if (!gyroBusStatus.isOK()) {
       DriverStation.reportWarning("Pigeon bus optimization failed: " + gyroBusStatus, false);
     }
     Constants.ModuleConfiguration[] configurations = {
@@ -83,7 +96,7 @@ public class Swerve extends SubsystemBase {
       Constants.SwerveConstants.kRearRight
     };
     boolean validIds = true;
-    Set<Integer> motorIds = new HashSet<>(); // should be the right data struct fro this
+    Set<Integer> motorIds = new HashSet<>();
     Set<Integer> encoderIds = new HashSet<>();
     for (Constants.ModuleConfiguration configuration : configurations) {
       if (configuration == null || !configuration.hasValidIds()
@@ -94,9 +107,9 @@ public class Swerve extends SubsystemBase {
       }
     }
     hardwareEnabled = validIds;
-    if (!hardwareEnabled) { // if the hardware aint enabled, complain mucho
+    if (!hardwareEnabled) {
       DriverStation.reportError(
-          // NEED UNIQUE IDS
+
           "Swerve outputs disabled: CAN IDs must be 0 to 62, with unique Talon FX IDs and unique CANcoder IDs.",
           false);
     }
@@ -106,7 +119,7 @@ public class Swerve extends SubsystemBase {
       new SwerveModule("RearLeft", configurations[2], hardwareEnabled),
       new SwerveModule("RearRight", configurations[3], hardwareEnabled)
     };
-    // initialize odometry with zero pose and zero module positions
+
     SwerveModulePosition[] initialPositions = new SwerveModulePosition[modules.length];
     for (int index = 0; index < modules.length; index++) {
       initialPositions[index] = new SwerveModulePosition();
@@ -119,11 +132,12 @@ public class Swerve extends SubsystemBase {
     } else {
       initialHeading = new Rotation2d();
     }
-    odometry = new SwerveDrivePoseEstimator(KINEMATICS, initialHeading, initialPositions, new Pose2d());
+    odometry = new SwerveDrivePoseEstimator(KINEMATICS, initialHeading, initialPositions, new Pose2d(),
+        Constants.VisionConstants.kOdometryStdDevs, Constants.VisionConstants.kMultiTagStdDevs);
+    SmartDashboard.putData("Field", field);
   }
 
-  
-   //Accepts robot-relative velocities; returns false and stops all modules if a request cannot fails 
+   // Robot relative speeds stop on rejection
   public boolean drive(ChassisSpeeds robotRelativeSpeeds) {
     if (DriverStation.isDisabled() || !isReady()
         || !validGeometry() || !validSpeeds(robotRelativeSpeeds)) {
@@ -131,13 +145,13 @@ public class Swerve extends SubsystemBase {
       reportStatus();
       return false;
     }
-    // Keep a copy for stop detection and telemetry (FROM DOCS)
+
     commandedSpeeds = new ChassisSpeeds(robotRelativeSpeeds.vxMetersPerSecond,
         robotRelativeSpeeds.vyMetersPerSecond, robotRelativeSpeeds.omegaRadiansPerSecond);
     SwerveModuleState[] targetStates = getWheelStates(robotRelativeSpeeds);
     for (int index = 0; index < modules.length; index++) {
       if (!modules[index].setState(targetStates[index])) {
-        // If any module rejects a request, stop the other modules in this same loop.
+
         stop();
         reportStatus();
         return false;
@@ -145,13 +159,9 @@ public class Swerve extends SubsystemBase {
     }
     return true;
   }
-  /**
-   * wheel speed limiting SHOULD BE preserving the intended
-   * motion direction.
-   */
+  /** Preserve direction when limiting speed */
   private static SwerveModuleState[] getWheelStates(ChassisSpeeds speeds) {
-    // Binary search for the largest fraction of the request all four wheels can get
-    // low is known to fit; high is the current upper bound (finally something i studied in csa)
+
     double low = 0.0;
     double high = 1.0;
     double scale = 1.0;
@@ -178,10 +188,6 @@ public class Swerve extends SubsystemBase {
     return best;
   }
 
-  /**
-   * Rotates field translation into robot coordinates using the trusted heading, then calls
-   * drive(). // this is an ai generated comment
-   */
   public boolean driveFieldRelative(ChassisSpeeds fieldRelativeSpeeds) {
     Rotation2d heading = readHeading();
     if (heading == null || !validSpeeds(fieldRelativeSpeeds)) {
@@ -191,7 +197,6 @@ public class Swerve extends SubsystemBase {
     return drive(ChassisSpeeds.fromFieldRelativeSpeeds(fieldRelativeSpeeds, heading));
   }
 
-  /** Robot heading relative to the driver's alliance perspective, or null if unavailable. */
   public Rotation2d getOperatorRelativeHeading() {
     Rotation2d heading = readHeading();
     if (heading == null) {
@@ -201,7 +206,7 @@ public class Swerve extends SubsystemBase {
     }
   }
 
-  /** Driver translation is relative to the alliance wall; autonomous uses field coordinates. */
+  /** Teleop alliance frame Auto field frame */
   public boolean driveOperatorRelative(ChassisSpeeds speeds) {
     Rotation2d heading = getOperatorRelativeHeading();
     if (heading == null || !validSpeeds(speeds)) {
@@ -215,7 +220,6 @@ public class Swerve extends SubsystemBase {
     return pointWheels(new Rotation2d[] {direction, direction, direction, direction});
   }
 
-  /** Points wheels outward along the chassis diagonals to resist translation. */
   public boolean brake() {
     double angle = Math.atan2(Constants.trackWidth, Constants.wheelBase);
     return pointWheels(new Rotation2d[] {
@@ -238,17 +242,49 @@ public class Swerve extends SubsystemBase {
     return true;
   }
 
-  /** FPGA timestamps are already in the WPILib estimator's time base. */
+  /** FPGA epoch timestamps */
   public void addVisionMeasurement(Pose2d pose, double timestampSeconds) {
-    if (odometryInitialized) {
-      odometry.addVisionMeasurement(pose, timestampSeconds);
-    }
+    addVisionMeasurement(pose, timestampSeconds, Constants.VisionConstants.kMultiTagStdDevs);
   }
 
   public void addVisionMeasurement(Pose2d pose, double timestampSeconds, Matrix<N3, N1> stdDevs) {
-    if (odometryInitialized) {
+    double now = Timer.getFPGATimestamp();
+    if (!odometryInitialized || pose == null || stdDevs == null || timestampSeconds < odometryStarted
+        || !Double.isFinite(timestampSeconds) || timestampSeconds > now
+        || now - timestampSeconds > Constants.VisionConstants.MAX_FRAME_AGE
+        || !Double.isFinite(pose.getX()) || !Double.isFinite(pose.getY())
+        || !Double.isFinite(pose.getRotation().getRadians())) {
+      return;
+    }
+    for (int i = 0; i < 3; i++) {
+      if (!Double.isFinite(stdDevs.get(i, 0)) || stdDevs.get(i, 0) <= 0) {
+        return;
+      }
+    }
+    // Seed field pose then fuse vision
+    if (!Double.isFinite(lastFieldFix)) {
+      var historical = odometry.sampleAt(timestampSeconds);
+      Rotation2d heading = readHeading();
+      if (historical.isEmpty() || heading == null) {
+        return;
+      }
+      SwerveModulePosition[] positions = new SwerveModulePosition[modules.length];
+      for (int i = 0; i < modules.length; i++) {
+        positions[i] = modules[i].getPosition();
+        if (positions[i] == null) {
+          return;
+        }
+      }
+      Pose2d current = pose.transformBy(new edu.wpi.first.math.geometry.Transform2d(
+          historical.get(), getPose()));
+      odometry.resetPosition(heading, positions, current);
+      odometry.updateWithTime(now, heading, positions);
+      odometryStarted = now;
+    } else {
       odometry.addVisionMeasurement(pose, timestampSeconds, stdDevs);
     }
+    lastFieldFix = now;
+    field.getObject("VisionPose").setPose(pose);
   }
 
   public Optional<Pose2d> samplePoseAt(double timestampSeconds) {
@@ -259,7 +295,7 @@ public class Swerve extends SubsystemBase {
     }
   }
 
-  /** Test-mode-only characterization. All modules stop together on any rejected output. */
+  /** Test only stop all modules on failure */
   public Command sysId(boolean steer, boolean dynamic, SysIdRoutine.Direction direction) {
     String name;
     if (steer) {
@@ -280,7 +316,9 @@ public class Swerve extends SubsystemBase {
               stateLog.recordState(state);
               SignalLogger.writeString(name + "_State", state.toString());
             }),
-        new SysIdRoutine.Mechanism(voltage -> characterize(steer, voltage.in(Volts)),
+        new SysIdRoutine.Mechanism(voltage -> {
+          characterize(steer, voltage.in(Volts));
+        },
             log -> {
               for (SwerveModule module : modules) {
                 module.logCharacterization(log, steer);
@@ -294,7 +332,9 @@ public class Swerve extends SubsystemBase {
         if (!pointWheelsAt(Rotation2d.kZero)) {
           characterizationFailed = true;
         }
-      }).until(this::allWheelsForward).withTimeout(3.0);
+      }).until(() -> {
+        return allWheelsForward();
+      }).withTimeout(3.0);
     }
     Command characterization;
     if (dynamic) {
@@ -306,10 +346,18 @@ public class Swerve extends SubsystemBase {
       stop();
       characterizationFailed = false;
     }).andThen(align, characterization
-        .onlyIf(() -> !characterizationFailed && (steer || allWheelsForward())))
-        .until(() -> characterizationFailed || !DriverStation.isTestEnabled() || !isReady())
-        .finallyDo(this::stop)
-        .onlyIf(() -> DriverStation.isTestEnabled() && isStopped());
+        .onlyIf(() -> {
+          return !characterizationFailed && (steer || allWheelsForward());
+        }))
+        .until(() -> {
+          return characterizationFailed || !DriverStation.isTestEnabled() || !isReady();
+        })
+        .finallyDo(() -> {
+          this.stop();
+        })
+        .onlyIf(() -> {
+          return DriverStation.isTestEnabled() && isStopped();
+        });
   }
 
   private boolean allWheelsForward() {
@@ -369,9 +417,7 @@ public class Swerve extends SubsystemBase {
     lastTelemetryTimestamp = now;
   }
 
-  /**
-   * Returns yaw relative to the driver-defined zero, or null if smth wrong
-   */
+  /** Driver relative yaw null if unavailable */
   private Rotation2d readHeading() {
     Rotation2d rawHeading = readRawHeading();
     if (headingResetRequired || rawHeading == null) {
@@ -380,7 +426,6 @@ public class Swerve extends SubsystemBase {
     return rawHeading.minus(headingOffset);
   }
 
-  /** Checks gyro restart n status before returning its unadjusted yaw. */
   private Rotation2d readRawHeading() {
     if (gyro.hasResetOccurred()) {
       headingResetRequired = true;
@@ -398,14 +443,11 @@ public class Swerve extends SubsystemBase {
     return Rotation2d.fromDegrees(yawDegrees);
   }
 
-  /** Reports whether field-relative driving currently has a usable heading  */
   public boolean hasHeading() {
     return readHeading() != null;
   }
 
-  /**
-   * Makes the current nose direction driver-forward for this alliance, only while stopped.
-   */
+  /** Reset driver forward only while stopped */
   public void resetHeading() {
     if (!isStopped()) {
       DriverStation.reportWarning("Stop before resetting heading.", false);
@@ -420,10 +462,37 @@ public class Swerve extends SubsystemBase {
     headingResetRequired = false;
     headingResetPending = true;
     odometryInitialized = false;
+    lastFieldFix = Double.NEGATIVE_INFINITY;
   }
 
+  /** Set field pose only while stopped */
+  public boolean resetFieldPose(Pose2d pose) {
+    if (pose == null || !Double.isFinite(pose.getX()) || !Double.isFinite(pose.getY())
+        || !Double.isFinite(pose.getRotation().getRadians()) || !isStopped()) {
+      return false;
+    }
+    Rotation2d heading = readHeading();
+    if (heading == null) {
+      return false;
+    }
+    SwerveModulePosition[] positions = new SwerveModulePosition[modules.length];
+    for (int i = 0; i < modules.length; i++) {
+      positions[i] = modules[i].getPosition();
+      if (positions[i] == null) {
+        return false;
+      }
+    }
+    odometry.resetPosition(heading, positions, pose);
+    double now = Timer.getFPGATimestamp();
+    odometry.updateWithTime(now, heading, positions);
+    odometryStarted = now;
+    lastFieldFix = now;
+    odometryInitialized = true;
+    headingResetPending = false;
+    return true;
+  }
 
-  //Requires zero requested chassis motion and low measured wheel speeds before changing the ref
+  // Require zero demand and stopped wheels
   public boolean isStopped() {
     if (!isReady() || commandedSpeeds.vxMetersPerSecond != 0.0
         || commandedSpeeds.vyMetersPerSecond != 0.0
@@ -440,12 +509,10 @@ public class Swerve extends SubsystemBase {
     return true;
   }
 
-  //Returns the last odometry pose
   public Pose2d getPose() {
     return odometry.getEstimatedPosition();
   }
 
-  // Requires valid CAN configuration to be right
   public boolean isReady() {
     if (!hardwareEnabled) {
       return false;
@@ -458,7 +525,6 @@ public class Swerve extends SubsystemBase {
     return true;
   }
 
-  /** Reports module status once instead of repeating the same warning every loop. */ // annoyed me earlier
   private void reportStatus() {
     boolean modulesReady = isReady();
     if (modulesReady == previousModulesReady) {
@@ -471,10 +537,7 @@ public class Swerve extends SubsystemBase {
     }
     previousModulesReady = modulesReady;
   }
-  /**
-   * Clears the stored chassis command and requests zero drive and steering voltage on every
-   * module.
-   */
+
   public void stop() {
     commandedSpeeds = new ChassisSpeeds();
     for (SwerveModule module : modules) {
@@ -482,7 +545,6 @@ public class Swerve extends SubsystemBase {
     }
   }
 
-  // Rejects nonpositive or nonfinite geometry and loop period
   private boolean validGeometry() {
     return isPositiveFinite(Constants.SwerveConstants.kWheelBaseMeters)
         && isPositiveFinite(Constants.SwerveConstants.kTrackWidthMeters)
@@ -490,7 +552,6 @@ public class Swerve extends SubsystemBase {
         && isPositiveFinite(Constants.SwerveConstants.kMaxSpeedMetersPerSecond);
   }
 
-  // reject the bad shit
   private static boolean validSpeeds(ChassisSpeeds speeds) {
     return speeds != null
         && Double.isFinite(speeds.vxMetersPerSecond)
@@ -498,14 +559,10 @@ public class Swerve extends SubsystemBase {
         && Double.isFinite(speeds.omegaRadiansPerSecond);
   }
 
-  /** Checks constants that must be positive and real numbers */
   private static boolean isPositiveFinite(double value) {
     return value > 0.0 && Double.isFinite(value);
   }
 
-  /**
-   * Refreshes module status
-   */
   @Override
   public void periodic() {
     for (SwerveModule module : modules) {
@@ -530,9 +587,6 @@ public class Swerve extends SubsystemBase {
     }
   }
 
-  /**
-   * Integrates measured wheel positions
-   */
   private void updateOdometry() {
     Rotation2d heading = readHeading();
     if (heading == null || !isReady()) {
@@ -547,24 +601,27 @@ public class Swerve extends SubsystemBase {
         return;
       }
     }
-    // if the odometry has not been initialized, reset it with the current heading and module
-    // positions
+
     if (!odometryInitialized) {
       Pose2d pose = odometry.getEstimatedPosition();
       if (headingResetPending) {
         pose = new Pose2d(pose.getTranslation(), operatorPerspective);
         headingResetPending = false;
       }
+      lastFieldFix = Double.NEGATIVE_INFINITY;
+      odometryStarted = Timer.getFPGATimestamp();
       odometry.resetPosition(heading, positions, pose);
       odometryInitialized = true;
     } else {
       odometry.updateWithTime(Timer.getFPGATimestamp(), heading, positions);
     }
   }
-  /** Publishes drivetrain and module telemetry every fifth loop to limit dashboard annoyances */
+
   private void updateDashboard() {
+    field.setRobotPose(getPose());
+    SmartDashboard.putBoolean("Navigation/Localized", hasFieldPose());
     telemetryCycleCount++;
-    if (telemetryCycleCount % 5 != 0) { // cool stuff yall learned in csa
+    if (telemetryCycleCount % 5 != 0) {
       return;
     }
     SmartDashboard.putNumber("Swerve/CommandedVxMetersPerSecond", commandedSpeeds.vxMetersPerSecond);

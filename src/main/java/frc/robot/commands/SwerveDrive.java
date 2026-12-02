@@ -11,34 +11,28 @@ import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 
-/** Reads driver input; only the translation reference frame changes between modes. */
 public class SwerveDrive extends Command {
-  // Subsystem controlled exclusively while this command is scheduled.
+
   private final Swerve swerve;
-  // Reads normalized forward/backward input from the controller.
+
   private final DoubleSupplier forwardSupplier;
-  // Reads normalized left/right translation input in both driving modes.
+
   private final DoubleSupplier strafeSupplier;
-  // Reads normalized counterclockwise/clockwise rotation input in both modes.
+
   private final DoubleSupplier rotationSupplier;
-  // Reports whether controller input can be trusted.
+
   private final BooleanSupplier controllerConnectedSupplier;
 
-  // Stores the previous inputs for deadband shaping and acceleration limits.
   private final DriveInputLimiter inputLimiter = new DriveInputLimiter();
-  // FPGA timestamp used for elapsed time and missed-loop detection.
+
   private double lastLimiterTimestampSeconds;
-  // True at startup: translate relative to field heading rather than the robot nose.
+
   private boolean fieldRelativeMode = true;
-  // Prevents held sticks from starting motion after enable, disconnect, or a hardware fault.
+
   private boolean waitingForNeutral = true;
   private boolean hardwareBlocked;
   private int loopGapCount;
 
-  /**
-   * Receives axis readers and reserves the drivetrain so competing drive commands cannot run
-   * together.
-   */
   public SwerveDrive(
       Swerve swerve,
       DoubleSupplier forwardSupplier,
@@ -53,24 +47,21 @@ public class SwerveDrive extends Command {
     addRequirements(this.swerve);
   }
 
-  /** Stops previous output and requires neutral sticks whenever this command starts. */
+  /** Require neutral at startup */
   @Override
   public void initialize() {
     hardwareBlocked = false;
     stopAndRequireNeutral("Center sticks to arm drive");
   }
 
-  // check sensors and shape inputs
   @Override
   public void execute() {
     double forward = forwardSupplier.getAsDouble();
-    // The left stick translates and the right stick rotates in BOTH modes please tell me if this needs ot be adjusted
+
     double strafe = strafeSupplier.getAsDouble();
     double rotation = rotationSupplier.getAsDouble();
     boolean controllerConnected = controllerConnectedSupplier.getAsBoolean();
 
-
-    // add to smartdashbaord
     SmartDashboard.putBoolean("Drive/FieldRelativeMode", fieldRelativeMode);
     SmartDashboard.putBoolean("Drive/ControllerConnected", controllerConnected);
     SmartDashboard.putNumber("Drive/ForwardInput", forward);
@@ -79,9 +70,7 @@ public class SwerveDrive extends Command {
 
     String blockedReason = getBlockedReason(forward, strafe, rotation, controllerConnected);
     if (blockedReason != null) {
-      // Reconnection and invalid input always require a fresh neutral observation.
-      // For a continuing hardware fault, remember neutral seen while waiting;
-      // do not make the driver center a second time when sensors finally arrive (hated ts)
+      // Fresh neutral after reconnect retain through faults
       boolean trustedInput = DriverStation.isTeleopEnabled() && controllerConnected
           && Double.isFinite(forward) && Double.isFinite(strafe) && Double.isFinite(rotation);
       if (!hardwareBlocked || !trustedInput) {
@@ -104,8 +93,7 @@ public class SwerveDrive extends Command {
     double loopGap = Timer.getFPGATimestamp() - lastLimiterTimestampSeconds;
     SmartDashboard.putNumber("Drive/LoopElapsedSeconds", loopGap);
     if (loopGap >= Constants.SwerveConstants.kMotorSafetyExpirationSeconds) {
-      // The motor watchdog may already have stopped ze output pls restart ramp
-      // from rest, without latching a neutral interlock forda isolated slow loop
+      // Reset ramps after watchdog gaps
       loopGapCount++;
       SmartDashboard.putNumber("Drive/LoopGapCount", loopGapCount);
       SmartDashboard.putString("Drive/LastBlockedReason", "Drive loop gap: ramp restarted");
@@ -147,7 +135,7 @@ public class SwerveDrive extends Command {
     }
   }
 
-  /** Switches immediately while moving, preserving the current physical velocity demand. */
+  /** Preserve demand across frame changes */
   public void toggleDriveMode() {
     var heading = swerve.getOperatorRelativeHeading();
     if (!fieldRelativeMode && heading == null) {
@@ -161,14 +149,14 @@ public class SwerveDrive extends Command {
         inputLimiter.rotateReferenceFrame(heading);
       }
     } else {
-      // Leaving field mode remains possible after loss of heading.
+      // Allow robot mode without heading
       resetLimiters();
     }
     fieldRelativeMode = !fieldRelativeMode;
     SmartDashboard.putBoolean("Drive/FieldRelativeMode", fieldRelativeMode);
   }
 
-  // Neutral is still required for heading resets and characterization.
+  // Require neutral for heading resets and SysId
   public boolean controlsNeutral() {
     double forward = forwardSupplier.getAsDouble();
     double strafe = strafeSupplier.getAsDouble();
@@ -184,29 +172,32 @@ public class SwerveDrive extends Command {
 
   private String getBlockedReason(
       double forward, double strafe, double rotation, boolean controllerConnected) {
-    if (!DriverStation.isTeleopEnabled()) return "Teleop not enabled";
-    if (!controllerConnected) return "Controller disconnected";
+    if (!DriverStation.isTeleopEnabled()) {
+      return "Teleop not enabled";
+    }
+    if (!controllerConnected) {
+      return "Controller disconnected";
+    }
     if (!Double.isFinite(forward) || !Double.isFinite(strafe) || !Double.isFinite(rotation)) {
       return "Invalid controller input";
     }
-    if (!swerve.isReady()) return "Modules not ready: check Swerve and module diagnostics";
-    if (fieldRelativeMode && !swerve.hasHeading()) return "Field heading unavailable";
+    if (!swerve.isReady()) {
+      return "Modules not ready: check Swerve and module diagnostics";
+    }
+    if (fieldRelativeMode && !swerve.hasHeading()) {
+      return "Field heading unavailable";
+    }
     return null;
   }
 
-  
-  // Uses a shared elapsed time for translation and rotation, before the field-to-robot conversio
   private ChassisSpeeds getSpeeds(double forward, double strafe, double rotation) {
-    // Use one elapsed time for both limiters, including scheduler 
-    // These inputs stay in the selected driving frame until after rate limiting
+
     double now = Timer.getFPGATimestamp();
     double elapsedSeconds = Math.max(0.0, now - lastLimiterTimestampSeconds);
     lastLimiterTimestampSeconds = now;
     return inputLimiter.calculate(forward, strafe, rotation, elapsedSeconds);
   }
 
-  //Stops immediately after a fault
-  
   private void stopAndRequireNeutral(String reason) {
     SmartDashboard.putString("Drive/Status", reason);
     waitingForNeutral = true;
@@ -216,13 +207,11 @@ public class SwerveDrive extends Command {
     updateDashboard(new ChassisSpeeds());
   }
 
-  // Clears input history and restarts the elapsed time clock for my sanity
   private void resetLimiters() {
     inputLimiter.reset();
     lastLimiterTimestampSeconds = Timer.getFPGATimestamp();
   }
 
-  /** Publishes the requested chassis velocities for driver feedback and problemo debugging */
   private static void updateDashboard(ChassisSpeeds requestedSpeeds) {
     SmartDashboard.putNumber(
         "Drive/RequestedVxMetersPerSecond", requestedSpeeds.vxMetersPerSecond);
@@ -232,7 +221,6 @@ public class SwerveDrive extends Command {
         "Drive/RequestedOmegaRadiansPerSecond", requestedSpeeds.omegaRadiansPerSecond);
   }
 
-  // Stops the drivetrain when this command finishes or another command interrupts it
   @Override
   public void end(boolean interrupted) {
     stopAndRequireNeutral("Drive command ended");

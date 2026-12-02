@@ -1,4 +1,4 @@
-// slew rate limiting in this file
+
 
 package frc.robot.commands;
 
@@ -8,7 +8,6 @@ import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import frc.robot.Constants;
 
-// Shapes and rate limits joystick inputs (for Junseo)
 final class DriveInputLimiter {
   private Translation2d limitedTranslation = new Translation2d();
   private double limitedRotation;
@@ -35,17 +34,12 @@ final class DriveInputLimiter {
     } else {
       double scale = MathUtil.applyDeadband(Math.min(stickMagnitude, 1.0), deadband)
           / stickMagnitude;
-      forward *= scale;
-      strafe *= scale;
+      forward = forward * (scale);
+      strafe = strafe * (scale);
     }
     rotation = MathUtil.applyDeadband(MathUtil.clamp(rotation, -1.0, 1.0), deadband);
 
-    // Limit the requested chassis motion BEFORE storing slew history. Otherwise the
-    // history winds up beyond feasible wheel speed and releasing rotation can
-    // suddenly accelerate translation
-    // |translation| +  da |omega| * radius bounds every wheel at every heading trust it works
-    // keep field relative history feasible
-    // as the chassis rotates under a fixed field translation demand
+    // Keep history within wheel limits
     double radius = Math.hypot(Constants.SwerveConstants.kWheelBaseMeters / 2.0,
         Constants.SwerveConstants.kTrackWidthMeters / 2.0);
     double translationDemand = Math.hypot(forward * Constants.OperatorConstants.kForwardSpeedScale,
@@ -54,14 +48,13 @@ final class DriveInputLimiter {
         * Constants.SwerveConstants.kMaxAngularSpeedRadPerSec * radius
         / Constants.SwerveConstants.kMaxSpeedMetersPerSecond;
     double scale = Math.max(1.0, translationDemand + rotationDemand);
-    forward /= scale;
-    strafe /= scale;
-    rotation /= scale;
+    forward = forward / (scale);
+    strafe = strafe / (scale);
+    rotation = rotation / (scale);
 
     Translation2d requestedTranslation = new Translation2d(forward, strafe);
     Translation2d change = requestedTranslation.minus(limitedTranslation);
-    // Only a reduction along the same direction is braking. Direction changes
-    // and reversals retain the acceleration limit rather than getting a faster ramp
+    // Faster braking only for same direction slowdowns
     double cross = requestedTranslation.getX() * limitedTranslation.getY()
         - requestedTranslation.getY() * limitedTranslation.getX();
     double dot = requestedTranslation.getX() * limitedTranslation.getX()
@@ -85,8 +78,7 @@ final class DriveInputLimiter {
     double rotationChange = rotation - limitedRotation;
     double translationSeconds = change.getNorm() / translationRate;
     double rotationSeconds = Math.abs(rotationChange) / rotationRate;
-    // Share accelerating demand; braking keeps its own fast ramp, even when
-    // the other stick requests acceleration. This avoids a long combined stop (problemo)
+    // Share acceleration brake independently
     double translationAccelerationSeconds;
     if (translationBraking) {
       translationAccelerationSeconds = 0.0;
@@ -113,7 +105,7 @@ final class DriveInputLimiter {
       rotationFraction = rampFraction(elapsedSeconds, accelerationSeconds);
     }
     limitedTranslation = limitedTranslation.plus(change.times(translationFraction));
-    limitedRotation += rotationChange * rotationFraction;
+    limitedRotation = limitedRotation + (rotationChange * rotationFraction);
     return new ChassisSpeeds(
         limitedTranslation.getX()
             * Constants.OperatorConstants.kForwardSpeedScale
@@ -134,7 +126,7 @@ final class DriveInputLimiter {
     }
   }
 
-  // Expresses the existing translation demand in a new frame without stopping it (should work now)
+  // Rotate history with the input frame
   void rotateReferenceFrame(Rotation2d rotation) {
     Translation2d scaled = new Translation2d(
         limitedTranslation.getX() * Constants.OperatorConstants.kForwardSpeedScale,
