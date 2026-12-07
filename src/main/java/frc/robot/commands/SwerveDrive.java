@@ -29,8 +29,6 @@ public class SwerveDrive extends Command {
 
   private boolean fieldRelativeMode = true;
 
-  private boolean waitingForNeutral = true;
-  private boolean hardwareBlocked;
   private int loopGapCount;
 
   public SwerveDrive(
@@ -49,8 +47,7 @@ public class SwerveDrive extends Command {
 
   @Override
   public void initialize() {
-    hardwareBlocked = false;
-    stopAndRequireNeutral("Center sticks to arm drive");
+    stopAndResetDrive("Drive starting");
   }
 
   @Override
@@ -72,25 +69,10 @@ public class SwerveDrive extends Command {
 
     String blockedReason = getBlockedReason(forward, strafe, rotation, controllerConnected);
     if (blockedReason != null) {
-
-      boolean trustedInput = DriverStation.isTeleopEnabled() && controllerConnected
-          && Double.isFinite(forward) && Double.isFinite(strafe) && Double.isFinite(rotation);
-      if (!hardwareBlocked || !trustedInput) {
-        waitingForNeutral = true;
-      }
-      hardwareBlocked = true;
-      if (trustedInput && inputsNeutral(forward, strafe, rotation)) {
-        waitingForNeutral = false;
-      }
-      swerve.stop();
-      resetLimiters();
-      SmartDashboard.putBoolean("Drive/WaitingForNeutral", waitingForNeutral);
-      SmartDashboard.putString("Drive/Status", blockedReason);
+      stopAndResetDrive(blockedReason);
       SmartDashboard.putString("Drive/LastBlockedReason", blockedReason);
-      updateDashboard(new ChassisSpeeds());
       return;
     }
-    hardwareBlocked = false;
 
     double loopGap = Timer.getFPGATimestamp() - lastLimiterTimestampSeconds;
     SmartDashboard.putNumber("Drive/LoopElapsedSeconds", loopGap);
@@ -106,33 +88,17 @@ public class SwerveDrive extends Command {
       return;
     }
 
-    if (waitingForNeutral) {
-      resetLimiters();
-      swerve.stop();
-      if (inputsNeutral(forward, strafe, rotation)) {
-        waitingForNeutral = false;
-      }
-      SmartDashboard.putBoolean("Drive/WaitingForNeutral", waitingForNeutral);
-      if (waitingForNeutral) {
-        SmartDashboard.putString("Drive/Status", "Center sticks to arm drive");
-      } else {
-        SmartDashboard.putString("Drive/Status", "Ready");
-      }
-      updateDashboard(new ChassisSpeeds());
-      return;
-    }
-
     SmartDashboard.putString("Drive/Status", "Ready");
     ChassisSpeeds requestedSpeeds = getSpeeds(forward, strafe, rotation);
     updateDashboard(requestedSpeeds);
 
     if (fieldRelativeMode) {
       if (!swerve.driveOperatorRelative(requestedSpeeds)) {
-        stopAndRequireNeutral("Drivetrain rejected command");
+        stopAndResetDrive("Drivetrain rejected command");
       }
     } else {
       if (!swerve.drive(requestedSpeeds)) {
-        stopAndRequireNeutral("Drivetrain rejected command");
+        stopAndResetDrive("Drivetrain rejected command");
       }
     }
   }
@@ -198,12 +164,10 @@ public class SwerveDrive extends Command {
     return inputLimiter.calculate(forward, strafe, rotation, elapsedSeconds);
   }
 
-  private void stopAndRequireNeutral(String reason) {
+  private void stopAndResetDrive(String reason) {
     SmartDashboard.putString("Drive/Status", reason);
-    waitingForNeutral = true;
     swerve.stop();
     resetLimiters();
-    SmartDashboard.putBoolean("Drive/WaitingForNeutral", true);
     updateDashboard(new ChassisSpeeds());
   }
 
@@ -223,6 +187,6 @@ public class SwerveDrive extends Command {
 
   @Override
   public void end(boolean interrupted) {
-    stopAndRequireNeutral("Drive command ended");
+    stopAndResetDrive("Drive command ended");
   }
 }
