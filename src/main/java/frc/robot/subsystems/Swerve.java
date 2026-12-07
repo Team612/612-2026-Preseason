@@ -17,7 +17,6 @@ import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import com.ctre.phoenix6.SignalLogger;
 import frc.robot.Telemetry;
-import java.util.List;
 import java.util.Optional;
 import java.util.function.DoubleSupplier;
 import static edu.wpi.first.units.Units.*;
@@ -55,20 +54,10 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   private double activeVoltageSlewScale = 1.0;
   private double activeDriveSupplyLimitAmps = Constants.SwerveConstants.kDriveSupplyLimitAmps;
 
-  public edu.wpi.first.wpilibj.smartdashboard.Field2d getField() {
-    return field;
-  }
-
   public void setNavigationGoal(Pose2d pose) {
-    field.getObject("NavigationGoal").setPose(pose);
-  }
-
-  public void setDetectedTags(List<Pose2d> tagPoses) {
-    if (tagPoses == null || tagPoses.isEmpty()) {
-      field.getObject("DetectedTags").setPoses(List.of());
-      return;
-    }
-    field.getObject("DetectedTags").setPoses(tagPoses);
+    SmartDashboard.putNumber("Navigation/GoalXMeters", pose.getX());
+    SmartDashboard.putNumber("Navigation/GoalYMeters", pose.getY());
+    SmartDashboard.putNumber("Navigation/GoalHeadingDegrees", pose.getRotation().getDegrees());
   }
 
   public boolean hasFieldPose() {
@@ -121,9 +110,10 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       } else if (batteryVolts < Constants.PowerManagementConstants.kLowBatteryThresholdVolts) {
         double span = Constants.PowerManagementConstants.kLowBatteryThresholdVolts
             - Constants.PowerManagementConstants.kCriticalBatteryVolts;
-        double t = span > 1e-6
-            ? (batteryVolts - Constants.PowerManagementConstants.kCriticalBatteryVolts) / span
-            : 0.0;
+        double t = 0.0;
+        if (span > 1e-6) {
+          t = (batteryVolts - Constants.PowerManagementConstants.kCriticalBatteryVolts) / span;
+        }
         voltageScale = MathUtil.interpolate(
             Constants.PowerManagementConstants.kMinSwervePowerScale, 1.0, t);
       }
@@ -366,7 +356,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     // preventing sudden field/view jumps when alignment starts or a tag is first seen.
     odometry.addVisionMeasurement(pose, timestampSeconds, stdDevs);
     lastFieldFix = now;
-    field.getObject("VisionPose").setPose(pose);
   }
 
   public Optional<Pose2d> samplePoseAt(double timestampSeconds) {

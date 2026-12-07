@@ -49,18 +49,18 @@ public class RobotContainer {
     autonomousChooser.addOption("Direct tag sequence (clear field only)", "TAG_SEQUENCE");
     SmartDashboard.putData("Auto/Mode", autonomousChooser);
 
-    for (int id = 1; id <= 32; id++) {
-      final int tagId = id;
-      vision.getTagPose(id).ifPresent(pose -> {
-        swerve.getField().getObject("Tag" + tagId).setPose(pose.toPose2d());
-      });
-    }
     swerve.setDefaultCommand(swerveDrive);
 
     driverController.x()
         .and(this::teleopControllerReady)
         .toggleOnTrue(
             alignToSeenTag(1.0, 0.5)
+                .until(() -> !teleopControllerReady()));
+
+    driverController.b()
+        .and(this::teleopControllerReady)
+        .toggleOnTrue(
+            alignToTag(25, 1.0, 0.5)
                 .until(() -> !teleopControllerReady()));
 
     driverController.y()
@@ -130,7 +130,9 @@ public class RobotContainer {
           SmartDashboard.putBoolean("Sequence/Active", false);
           SmartDashboard.putNumber("Sequence/CurrentStep", -1);
           SmartDashboard.putNumber("Sequence/CurrentTagId", -1);
-          SmartDashboard.putString("Sequence/Status", interrupted ? "Canceled" : "Finished");
+          if (interrupted) {
+            SmartDashboard.putString("Sequence/Status", "Canceled");
+          }
         });
   }
 

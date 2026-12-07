@@ -50,7 +50,9 @@ final class DriveVoltageLimiter {
     double effectiveRate = getEffectiveRate();
     double step = effectiveRate * Math.min(elapsed, maxStepSeconds);
     if (effectiveRate <= 0.0) {
-      voltage = Math.abs(targetVolts) < Math.abs(voltage) ? targetVolts : voltage;
+      if (Math.abs(targetVolts) < Math.abs(voltage)) {
+        voltage = targetVolts;
+      }
     } else {
       voltage = voltage + MathUtil.clamp(targetVolts - voltage, -step, step);
     }

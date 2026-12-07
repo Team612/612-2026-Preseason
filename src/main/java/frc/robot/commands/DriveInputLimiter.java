@@ -88,8 +88,14 @@ final class DriveInputLimiter {
       rotationRate = Constants.OperatorConstants.kRotationSlewRatePerSecond * accelScale;
     }
     double rotationChange = rotation - limitedRotation;
-    double translationSeconds = translationRate > 0.0 ? change.getNorm() / translationRate : 0.0;
-    double rotationSeconds = rotationRate > 0.0 ? Math.abs(rotationChange) / rotationRate : 0.0;
+    double translationSeconds = 0.0;
+    if (translationRate > 0.0) {
+      translationSeconds = change.getNorm() / translationRate;
+    }
+    double rotationSeconds = 0.0;
+    if (rotationRate > 0.0) {
+      rotationSeconds = Math.abs(rotationChange) / rotationRate;
+    }
     // Share acceleration brake independently
     double translationAccelerationSeconds;
     if (translationBraking) {

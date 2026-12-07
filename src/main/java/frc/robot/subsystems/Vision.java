@@ -78,16 +78,17 @@ public class Vision extends SubsystemBase {
     List<PhotonPipelineResult> frontUnread = frontCamera.getAllUnreadResults();
     if (!frontUnread.isEmpty()) {
       frontLatestResult = frontUnread.get(frontUnread.size() - 1);
-      recordSeenTags(frontLatestResult, VisionConstants.kRobotToFrontCam);
       frontTimestamp = processCameraResults(frontUnread, frontPoseEstimator, frontTimestamp);
     }
 
     List<PhotonPipelineResult> backUnread = backCamera.getAllUnreadResults();
     if (!backUnread.isEmpty()) {
       backLatestResult = backUnread.get(backUnread.size() - 1);
-      recordSeenTags(backLatestResult, VisionConstants.kRobotToBackCam);
       backTimestamp = processCameraResults(backUnread, backPoseEstimator, backTimestamp);
     }
+
+    recordSeenTags(frontLatestResult);
+    recordSeenTags(backLatestResult);
 
     SmartDashboard.putBoolean("Vision/FrontConnected", frontCamera.isConnected());
     SmartDashboard.putBoolean("Vision/BackConnected", backCamera.isConnected());
@@ -99,7 +100,7 @@ public class Vision extends SubsystemBase {
     SmartDashboard.putNumber("Vision/LastSeenTagDistanceMeters", lastSeenTagDistanceMeters);
   }
 
-  private void recordSeenTags(PhotonPipelineResult result, Transform3d robotToCam) {
+  private void recordSeenTags(PhotonPipelineResult result) {
     if (result == null || !result.hasTargets()) {
       return;
     }
@@ -132,6 +133,9 @@ public class Vision extends SubsystemBase {
         }
       }
 
+      if (ts < lastSeenTagTimestampSeconds) {
+        continue;
+      }
       lastSeenTagId = fiducialId;
       lastSeenTagFieldPose = tagFieldPose2d;
       lastSeenTagDistanceMeters = distanceMeters;
@@ -216,7 +220,7 @@ public class Vision extends SubsystemBase {
       if (!Double.isFinite(bestTarget.getPoseAmbiguity())
           || bestTarget.getPoseAmbiguity() < 0
           || bestTarget.getPoseAmbiguity() > VisionConstants.kMaxSingleTagAmbiguity
-          || avgDist > 4.0) {
+          || avgDist > VisionConstants.MAX_TARGET_RANGE) {
         return VecBuilder.fill(Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE);
       }
     }
@@ -230,6 +234,20 @@ public class Vision extends SubsystemBase {
 
     double scale = 1.0 + (avgDist * avgDist / 30.0);
     return baseStdDevs.times(scale);
+  }
+
+  public int getFreshSeenTagId() {
+    double age = Timer.getFPGATimestamp() - lastSeenTagTimestampSeconds;
+    if (!Double.isFinite(age) || age < 0.0 || age > VisionConstants.MAX_FRAME_AGE) {
+      return -1;
+    }
+    return lastSeenTagId;
+  }
+
+  private boolean hasFreshTargets(PhotonPipelineResult result) {
+    double age = Timer.getFPGATimestamp() - result.getTimestampSeconds();
+    return result.hasTargets() && Double.isFinite(age)
+        && age >= 0.0 && age <= VisionConstants.MAX_FRAME_AGE;
   }
 
   public int getLastSeenTagId() {
@@ -281,11 +299,11 @@ public class Vision extends SubsystemBase {
   }
 
   public boolean frontHasTarget() {
-    return frontLatestResult != null && frontLatestResult.hasTargets();
+    return hasFreshTargets(frontLatestResult);
   }
 
   public boolean backHasTarget() {
-    return backLatestResult != null && backLatestResult.hasTargets();
+    return hasFreshTargets(backLatestResult);
   }
 
   public int getFrontBestTagId() {

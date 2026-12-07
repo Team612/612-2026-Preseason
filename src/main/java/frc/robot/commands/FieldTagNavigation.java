@@ -41,7 +41,7 @@ public class FieldTagNavigation extends Command {
     this(
         swerve,
         tagIdValue -> vision.getTagPose(tagIdValue),
-        vision::getLastSeenTagId,
+        vision::getFreshSeenTagId,
         vision::getLastSeenTagDistanceMeters,
         tagId,
         rotateOnly,
@@ -137,7 +137,7 @@ public class FieldTagNavigation extends Command {
       return;
     }
 
-    if (requestedTagId == -1) {
+    if (requestedTagId == -1 && tag == null) {
       int latestSeen = seenTagSupplier.getAsInt();
       if (latestSeen >= 0) {
         Optional<Pose3d> seenPose = tagLookup.apply(latestSeen);

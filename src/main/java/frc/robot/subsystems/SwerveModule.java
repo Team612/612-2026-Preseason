@@ -117,15 +117,18 @@ public class SwerveModule {
   }
 
   public void applyVariablePowerLimits(double voltageSlewScale, double supplyCurrentLimitAmps) {
-    double clampedSlew = Double.isFinite(voltageSlewScale)
-        ? MathUtil.clamp(voltageSlewScale, 0.0, 1.0)
-        : 1.0;
+    double clampedSlew = 1.0;
+    if (Double.isFinite(voltageSlewScale)) {
+      clampedSlew = MathUtil.clamp(voltageSlewScale, 0.0, 1.0);
+    }
     this.activeVoltageSlewScale = clampedSlew;
     driveVoltageLimiter.setRateScale(clampedSlew);
 
-    double clampedCurrent = Double.isFinite(supplyCurrentLimitAmps)
-        ? MathUtil.clamp(supplyCurrentLimitAmps, 5.0, Constants.SwerveConstants.kDriveSupplyLimitAmps)
-        : Constants.SwerveConstants.kDriveSupplyLimitAmps;
+    double clampedCurrent = Constants.SwerveConstants.kDriveSupplyLimitAmps;
+    if (Double.isFinite(supplyCurrentLimitAmps)) {
+      clampedCurrent = MathUtil.clamp(
+          supplyCurrentLimitAmps, 5.0, Constants.SwerveConstants.kDriveSupplyLimitAmps);
+    }
 
     if (driveMotor != null && configurationSuccessful
         && Math.abs(clampedCurrent - activeDriveSupplyLimitAmps) >= Constants.PowerManagementConstants.kCurrentLimitUpdateThresholdAmps) {

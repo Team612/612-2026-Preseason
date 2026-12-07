@@ -12,6 +12,7 @@ public final class TagNavigation {
   private TagNavigation() {
   }
 
+  /** Left is the robot's left when facing the tag; tag +X points out from its face. */
   public static Pose2d alignmentPose(Pose2d tag, double distance, double left) {
     if (!Double.isFinite(distance) || distance <= 0 || !Double.isFinite(left)) {
       throw new IllegalArgumentException("Tag distance must be positive and offsets finite");
