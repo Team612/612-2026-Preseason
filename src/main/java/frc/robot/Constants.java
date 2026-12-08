@@ -190,7 +190,7 @@ public final class Constants {
     public static final boolean kEnableDriveVelocityCorrection = true;
 
     // Steering PID uses radians
-    public static final double kTurnP = 1.25;
+    public static final double kTurnP = 5.25;
 
     public static final double kTurnI = 0.0;
 
