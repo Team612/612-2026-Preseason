@@ -25,6 +25,7 @@ import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.RobotController;
+import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.robot.Constants;
@@ -43,10 +44,12 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       new Pigeon2(Constants.SwerveConstants.kPigeonCanId, Constants.SwerveConstants.kCanBus);
 
   private final SwerveDrivePoseEstimator odometry;
-  private final edu.wpi.first.wpilibj.smartdashboard.Field2d field =
-      new edu.wpi.first.wpilibj.smartdashboard.Field2d();
+  private final Field2d field = new Field2d();
+  private final Field2d elasticField = new Field2d();
   private double lastFieldFix = Double.NEGATIVE_INFINITY;
+  private boolean hasVisionFixEver = false;
   private double odometryStarted = Double.POSITIVE_INFINITY;
+  private double appliedOdometryTrustWeight = Constants.VisionConstants.kDefaultOdometryTrustWeight;
 
   private DoubleSupplier externalLoadSupplier = () -> 0.0;
   private java.util.function.Supplier<List<Pose2d>> detectedTagsSupplier = List::of;
@@ -56,20 +59,41 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   private double activeVoltageSlewScale = 1.0;
   private double activeDriveSupplyLimitAmps = Constants.SwerveConstants.kDriveSupplyLimitAmps;
 
+  @Override
   public void setNavigationGoal(Pose2d pose) {
+    if (pose == null) {
+      return;
+    }
     SmartDashboard.putNumber("Navigation/GoalXMeters", pose.getX());
     SmartDashboard.putNumber("Navigation/GoalYMeters", pose.getY());
     SmartDashboard.putNumber("Navigation/GoalHeadingDegrees", pose.getRotation().getDegrees());
     field.getObject("NavigationGoal").setPose(pose);
+    elasticField.getObject("NavigationGoal").setPose(pose);
+  }
+
+  @Override
+  public void setPlannedPath(List<Pose2d> poses) {
+    List<Pose2d> safe = poses != null ? poses : List.of();
+    field.getObject("PlannedPath").setPoses(safe);
+    elasticField.getObject("PlannedPath").setPoses(safe);
   }
 
   public void setDetectedTagsSupplier(java.util.function.Supplier<List<Pose2d>> supplier) {
     this.detectedTagsSupplier = supplier != null ? supplier : List::of;
   }
 
+  /**
+   * True once odometry is running AND we have received at least one field vision fix (or explicit
+   * field pose reset) so our field coordinates are anchored to the AprilTag layout even when tags
+   * are temporarily occluded.
+   */
+  @Override
   public boolean hasFieldPose() {
-    return odometryInitialized && isReady()
-        && Timer.getFPGATimestamp() - lastFieldFix < Constants.VisionConstants.kFieldPoseMaxAgeSeconds;
+    return odometryInitialized && isReady() && hasVisionFixEver;
+  }
+
+  public boolean hasRecentVisionFix() {
+    return Timer.getFPGATimestamp() - lastFieldFix < Constants.VisionConstants.kFieldPoseMaxAgeSeconds;
   }
 
   public void setExternalLoadSupplier(DoubleSupplier externalLoadSupplier) {
@@ -223,9 +247,14 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
 
     Rotation2d heading = readHeading();
     Rotation2d initialHeading = heading != null ? heading : new Rotation2d();
+    Matrix<N3, N1> initialOdomStdDevs =
+        Constants.VisionConstants.kOdometryStdDevs.times(1.0 / appliedOdometryTrustWeight);
     odometry = new SwerveDrivePoseEstimator(KINEMATICS, initialHeading, initialPositions, new Pose2d(),
-        Constants.VisionConstants.kOdometryStdDevs, Constants.VisionConstants.kMultiTagStdDevs);
+        initialOdomStdDevs, Constants.VisionConstants.kMultiTagStdDevs);
+
+    // Publish standard Field2d AND Programming/LivePose2027Map Field2d for Elastic compatibility
     SmartDashboard.putData("Field", field);
+    SmartDashboard.putData("Programming/LivePose2027Map", elasticField);
     updatePowerAllocation();
   }
 
@@ -340,8 +369,8 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
 
   public void addVisionMeasurement(Pose2d pose, double timestampSeconds, Matrix<N3, N1> stdDevs) {
     double now = Timer.getFPGATimestamp();
-    if (!odometryInitialized || pose == null || stdDevs == null || timestampSeconds < odometryStarted
-        || !Double.isFinite(timestampSeconds) || timestampSeconds > now
+    if (!odometryInitialized || pose == null || stdDevs == null
+        || !Double.isFinite(timestampSeconds)
         || now - timestampSeconds > Constants.VisionConstants.MAX_FRAME_AGE
         || !Double.isFinite(pose.getX()) || !Double.isFinite(pose.getY())
         || !Double.isFinite(pose.getRotation().getRadians())) {
@@ -353,8 +382,47 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       }
     }
 
-    odometry.addVisionMeasurement(pose, timestampSeconds, stdDevs);
+    double clampedTs = Math.min(timestampSeconds, now);
+
+    // On our very first vision fix, immediately snap field translation to the AprilTag pose
+    // so the robot doesn't slowly drag from (0,0) across the Elastic field map.
+    if (!hasVisionFixEver) {
+      Rotation2d heading = readHeading();
+      if (heading != null) {
+        SwerveModulePosition[] positions = getModulePositions();
+        if (positions != null) {
+          Pose2d snapped = new Pose2d(pose.getTranslation(), heading);
+          odometry.resetPosition(heading, positions, snapped);
+          odometryStarted = now;
+          hasVisionFixEver = true;
+          lastFieldFix = now;
+          field.getObject("VisionEstimate").setPose(pose);
+          elasticField.getObject("VisionEstimate").setPose(pose);
+          return;
+        }
+      }
+    }
+
+    if (clampedTs < odometryStarted) {
+      return;
+    }
+
+    odometry.addVisionMeasurement(pose, clampedTs, stdDevs);
+    hasVisionFixEver = true;
     lastFieldFix = now;
+    field.getObject("VisionEstimate").setPose(pose);
+    elasticField.getObject("VisionEstimate").setPose(pose);
+  }
+
+  private SwerveModulePosition[] getModulePositions() {
+    SwerveModulePosition[] positions = new SwerveModulePosition[modules.length];
+    for (int i = 0; i < modules.length; i++) {
+      positions[i] = modules[i].getPosition();
+      if (positions[i] == null) {
+        return null;
+      }
+    }
+    return positions;
   }
 
   public Optional<Pose2d> samplePoseAt(double timestampSeconds) {
@@ -490,7 +558,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     headingResetRequired = false;
     headingResetPending = true;
     odometryInitialized = false;
-    lastFieldFix = Double.NEGATIVE_INFINITY;
   }
 
   public boolean resetFieldPose(Pose2d pose) {
@@ -502,18 +569,16 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     if (heading == null) {
       return false;
     }
-    SwerveModulePosition[] positions = new SwerveModulePosition[modules.length];
-    for (int i = 0; i < modules.length; i++) {
-      positions[i] = modules[i].getPosition();
-      if (positions[i] == null) {
-        return false;
-      }
+    SwerveModulePosition[] positions = getModulePositions();
+    if (positions == null) {
+      return false;
     }
     odometry.resetPosition(heading, positions, pose);
     double now = Timer.getFPGATimestamp();
     odometry.updateWithTime(now, heading, positions);
     odometryStarted = now;
     lastFieldFix = now;
+    hasVisionFixEver = true;
     odometryInitialized = true;
     headingResetPending = false;
     return true;
@@ -535,10 +600,12 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     return true;
   }
 
+  @Override
   public Pose2d getPose() {
     return odometry.getEstimatedPosition();
   }
 
+  @Override
   public boolean isReady() {
     if (!hardwareEnabled) {
       return false;
@@ -564,6 +631,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     previousModulesReady = modulesReady;
   }
 
+  @Override
   public void stop() {
     commandedSpeeds = new ChassisSpeeds();
     for (SwerveModule module : modules) {
@@ -618,13 +686,10 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       odometryInitialized = false;
       return;
     }
-    SwerveModulePosition[] positions = new SwerveModulePosition[modules.length];
-    for (int index = 0; index < modules.length; index++) {
-      positions[index] = modules[index].getPosition();
-      if (positions[index] == null) {
-        odometryInitialized = false;
-        return;
-      }
+    SwerveModulePosition[] positions = getModulePositions();
+    if (positions == null) {
+      odometryInitialized = false;
+      return;
     }
 
     if (!odometryInitialized) {
@@ -633,7 +698,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
         pose = new Pose2d(pose.getTranslation(), operatorPerspective);
         headingResetPending = false;
       }
-      lastFieldFix = Double.NEGATIVE_INFINITY;
       odometryStarted = Timer.getFPGATimestamp();
       odometry.resetPosition(heading, positions, pose);
       odometryInitialized = true;
@@ -645,10 +709,16 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   private void updateDashboard() {
     Pose2d currentPose = getPose();
     field.setRobotPose(currentPose);
+    elasticField.setRobotPose(currentPose);
+
     List<Pose2d> tags = detectedTagsSupplier.get();
     field.getObject("AprilTags").setPoses(tags);
+    elasticField.getObject("AprilTags").setPoses(tags);
+
     SmartDashboard.putBoolean("Navigation/Localized", hasFieldPose());
+    SmartDashboard.putBoolean("Navigation/HasRecentVisionFix", hasRecentVisionFix());
     SmartDashboard.putNumber("Vision/ActiveTagCount", tags.size());
+
     telemetryCycleCount++;
     if (telemetryCycleCount % 5 != 0) {
       return;

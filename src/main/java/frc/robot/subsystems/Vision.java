@@ -2,6 +2,7 @@ package frc.robot.subsystems;
 
 import edu.wpi.first.apriltag.AprilTagFieldLayout;
 import edu.wpi.first.apriltag.AprilTagFields;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.geometry.Pose2d;
@@ -9,6 +10,7 @@ import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
@@ -37,8 +39,8 @@ public class Vision extends SubsystemBase {
   private final PhotonPoseEstimator backPoseEstimator;
   private final VisionMeasurementConsumer measurementConsumer;
 
-  private double frontTimestamp = -1;
-  private double backTimestamp = -1;
+  private double frontTimestamp = -1.0;
+  private double backTimestamp = -1.0;
 
   private PhotonPipelineResult frontLatestResult = new PhotonPipelineResult();
   private PhotonPipelineResult backLatestResult = new PhotonPipelineResult();
@@ -56,16 +58,32 @@ public class Vision extends SubsystemBase {
         ? measurementConsumer
         : (pose, ts, std) -> {};
 
-    this.fieldLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded);
+    AprilTagFieldLayout loadedLayout;
+    boolean layoutLoaded = true;
+    try {
+      loadedLayout = AprilTagFieldLayout.loadField(AprilTagFields.kDefaultField);
+    } catch (Exception ex) {
+      layoutLoaded = false;
+      DriverStation.reportError("Failed to load AprilTagFieldLayout: " + ex.getMessage(), false);
+      loadedLayout = new AprilTagFieldLayout(List.of(), 16.54, 8.21);
+    }
+    this.fieldLayout = loadedLayout;
 
     this.frontCamera = new PhotonCamera(VisionConstants.kFrontCameraName);
     this.backCamera = new PhotonCamera(VisionConstants.kBackCameraName);
 
     this.frontPoseEstimator =
         new PhotonPoseEstimator(fieldLayout, VisionConstants.kRobotToFrontCam);
-    SmartDashboard.putNumber("Vision/StdDevScale", 1.0);
     this.backPoseEstimator =
         new PhotonPoseEstimator(fieldLayout, VisionConstants.kRobotToBackCam);
+
+    // Tunable weights on Elastic / SmartDashboard:
+    // Higher TagTrustWeight -> estimator relies MORE on AprilTags; higher OdometryTrustWeight -> relies more on swerve odometry
+    SmartDashboard.putNumber("Vision/TagTrustWeight", VisionConstants.kDefaultTagTrustWeight);
+    SmartDashboard.putNumber("Vision/OdometryTrustWeight", VisionConstants.kDefaultOdometryTrustWeight);
+    SmartDashboard.putNumber("Vision/StdDevScale", 1.0);
+    SmartDashboard.putBoolean("Vision/FieldLayoutLoaded", layoutLoaded);
+    SmartDashboard.putNumber("Vision/LayoutTagCount", fieldLayout.getTags().size());
   }
 
   @Override
@@ -97,6 +115,13 @@ public class Vision extends SubsystemBase {
     SmartDashboard.putNumber("Vision/LastSeenTagId", lastSeenTagId);
     SmartDashboard.putNumber("Vision/LastSeenTagDistanceMeters", lastSeenTagDistanceMeters);
     SmartDashboard.putString("Vision/ActiveTagIds", activeDetectedTagIds.toString());
+
+    if (lastSeenTagFieldPose != null) {
+      SmartDashboard.putNumber("Vision/LastSeenTagFieldXMeters", lastSeenTagFieldPose.getX());
+      SmartDashboard.putNumber("Vision/LastSeenTagFieldYMeters", lastSeenTagFieldPose.getY());
+      SmartDashboard.putNumber("Vision/LastSeenTagFieldHeadingDeg", lastSeenTagFieldPose.getRotation().getDegrees());
+    }
+
     double[] tagCoords = new double[activeDetectedTagPoses.size() * 3];
     for (int i = 0; i < activeDetectedTagPoses.size(); i++) {
       Pose2d p = activeDetectedTagPoses.get(i);
@@ -114,8 +139,9 @@ public class Vision extends SubsystemBase {
     double now = Timer.getFPGATimestamp();
     double ts = result.getTimestampSeconds();
     double frameAge = now - ts;
+    // Allow small coprocessor clock lead (-0.05s) so NT4 clock jitter does not drop frames
     if (!Double.isFinite(ts) || !Double.isFinite(frameAge)
-        || frameAge < -0.02 || frameAge > VisionConstants.MAX_FRAME_AGE) {
+        || frameAge < -0.05 || frameAge > VisionConstants.MAX_FRAME_AGE) {
       return;
     }
 
@@ -149,17 +175,19 @@ public class Vision extends SubsystemBase {
       lastSeenTagId = fiducialId;
       lastSeenTagFieldPose = tagFieldPose2d;
       lastSeenTagDistanceMeters = distanceMeters;
-      lastSeenTagTimestampSeconds = ts;
+      lastSeenTagTimestampSeconds = Math.min(ts, now);
     }
   }
 
   private double processCameraResults(
       List<PhotonPipelineResult> results, PhotonPoseEstimator estimator, double lastTimestamp) {
+    double now = Timer.getFPGATimestamp();
     for (PhotonPipelineResult result : results) {
       double timestamp = result.getTimestampSeconds();
-      double age = Timer.getFPGATimestamp() - timestamp;
-      if (!Double.isFinite(timestamp) || timestamp <= lastTimestamp || age < 0
-          || age > VisionConstants.MAX_FRAME_AGE) {
+      double age = now - timestamp;
+      // Allow slight clock lead (-0.05s) and clamp timestamp to `now` so pose estimator never rejects it
+      if (!Double.isFinite(timestamp) || timestamp <= lastTimestamp
+          || age < -0.05 || age > VisionConstants.MAX_FRAME_AGE) {
         continue;
       }
       lastTimestamp = timestamp;
@@ -175,26 +203,38 @@ public class Vision extends SubsystemBase {
       if (visionEst.isPresent()) {
         EstimatedRobotPose est = visionEst.get();
         Matrix<N3, N1> stdDevs = calculateStdDevs(est, est.targetsUsed);
+
         double confidenceScale = SmartDashboard.getNumber("Vision/StdDevScale", 1.0);
         if (!Double.isFinite(confidenceScale)) {
           confidenceScale = 1.0;
         }
-        confidenceScale = edu.wpi.first.math.MathUtil.clamp(confidenceScale, 0.2, 5.0);
+        confidenceScale = MathUtil.clamp(confidenceScale, 0.1, 10.0);
+
+        double tagTrustWeight = SmartDashboard.getNumber(
+            "Vision/TagTrustWeight", VisionConstants.kDefaultTagTrustWeight);
+        if (!Double.isFinite(tagTrustWeight)) {
+          tagTrustWeight = VisionConstants.kDefaultTagTrustWeight;
+        }
+        tagTrustWeight = MathUtil.clamp(tagTrustWeight, 0.1, 10.0);
+
+        // Higher TagTrustWeight -> smaller vision stdDevs -> heavier vision weight in Kalman filter
+        double effectiveScale = confidenceScale / tagTrustWeight;
 
         if (stdDevs.get(0, 0) < Double.MAX_VALUE) {
-          stdDevs = stdDevs.times(confidenceScale);
+          stdDevs = stdDevs.times(effectiveScale);
         }
 
         Pose3d pose = est.estimatedPose;
         if (Double.isFinite(pose.getX()) && Double.isFinite(pose.getY())
             && Double.isFinite(pose.getZ()) && Double.isFinite(pose.getRotation().getZ())
-            && pose.getX() >= 0 && pose.getX() <= fieldLayout.getFieldLength()
-            && pose.getY() >= 0 && pose.getY() <= fieldLayout.getFieldWidth()
+            && pose.getX() >= -0.5 && pose.getX() <= fieldLayout.getFieldLength() + 0.5
+            && pose.getY() >= -0.5 && pose.getY() <= fieldLayout.getFieldWidth() + 0.5
             && Math.abs(pose.getZ()) <= VisionConstants.kMaxPoseHeightMeters
             && stdDevs.get(0, 0) < Double.MAX_VALUE) {
           Pose2d estPose2d = est.estimatedPose.toPose2d();
           latestEstimatedPose = estPose2d;
-          measurementConsumer.accept(estPose2d, est.timestampSeconds, stdDevs);
+          double safeTimestamp = Math.min(est.timestampSeconds, now);
+          measurementConsumer.accept(estPose2d, safeTimestamp, stdDevs);
         }
       }
     }
@@ -242,7 +282,7 @@ public class Vision extends SubsystemBase {
 
   public int getFreshSeenTagId() {
     double age = Timer.getFPGATimestamp() - lastSeenTagTimestampSeconds;
-    if (!Double.isFinite(age) || age < 0.0 || age > VisionConstants.MAX_FRAME_AGE) {
+    if (!Double.isFinite(age) || age < -0.05 || age > VisionConstants.MAX_FRAME_AGE) {
       return -1;
     }
     return lastSeenTagId;
@@ -254,7 +294,7 @@ public class Vision extends SubsystemBase {
     }
     double age = Timer.getFPGATimestamp() - result.getTimestampSeconds();
     return result.hasTargets() && Double.isFinite(age)
-        && age >= 0.0 && age <= VisionConstants.MAX_FRAME_AGE;
+        && age >= -0.05 && age <= VisionConstants.MAX_FRAME_AGE;
   }
 
   public int getLastSeenTagId() {
@@ -263,10 +303,6 @@ public class Vision extends SubsystemBase {
 
   public Optional<Pose2d> getLastSeenTagFieldPose() {
     if (lastSeenTagId < 0 || lastSeenTagFieldPose == null) {
-      return Optional.empty();
-    }
-    double age = Timer.getFPGATimestamp() - lastSeenTagTimestampSeconds;
-    if (!Double.isFinite(age) || age > VisionConstants.kFieldPoseMaxAgeSeconds) {
       return Optional.empty();
     }
     return Optional.of(lastSeenTagFieldPose);

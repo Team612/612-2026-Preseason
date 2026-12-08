@@ -9,6 +9,7 @@ import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
+import frc.robot.commands.AprilTagAlignment;
 import frc.robot.commands.FieldTagNavigation;
 import frc.robot.commands.SwerveDrive;
 import frc.robot.subsystems.Swerve;
@@ -23,6 +24,7 @@ public class RobotContainer {
   });
 
   private final SendableChooser<String> autonomousChooser = new SendableChooser<>();
+  // Reach-goal tag path sequence (works across the Rebuilt field WITHOUT seeing intermediate tags)
   private final int[] idSequence = {25, 26};
 
   private final CommandXboxController driverController =
@@ -40,31 +42,43 @@ public class RobotContainer {
     DataLogManager.start();
     DriverStation.startDataLog(DataLogManager.getLog());
 
-    // 0.0 = no external mechanism load (100% swerve power available); 1.0 = max external load
     SmartDashboard.putNumber("Power/ExternalLoadOverride", 0.0);
     swerve.setExternalLoadSupplier(this::computeExternalLoadDemand);
     swerve.setDetectedTagsSupplier(vision::getActiveDetectedTagPoses);
 
     autonomousChooser.setDefaultOption("Do nothing", "NONE");
     autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", "FORWARD");
-    autonomousChooser.addOption("Direct tag sequence (clear field only)", "TAG_SEQUENCE");
+    autonomousChooser.addOption("Direct tag sequence (Rebuilt field path)", "TAG_SEQUENCE");
     SmartDashboard.putData("Auto/Mode", autonomousChooser);
 
     swerve.setDefaultCommand(swerveDrive);
 
-    driverController.x()
+    // Button A (toggle): Turn to face Tag 25 using field position (works WITHOUT seeing Tag 25)
+    driverController.a()
         .and(this::teleopControllerReady)
         .toggleOnTrue(
-            alignToSeenTag(1.0, 0.5)
+            faceTag(25)
                 .until(() -> !teleopControllerReady()));
 
+    // Button B (toggle): Align 1.0m in front & 0.5m left of Tag 25 from ANY starting pose (works WITHOUT seeing Tag 25)
     driverController.b()
         .and(this::teleopControllerReady)
         .toggleOnTrue(
             alignToTag(25, 1.0, 0.5)
                 .until(() -> !teleopControllerReady()));
 
-    // Toggle Y: after 0.5s delay, reset swerve wheels to face default forward (0 rad)
+    // Button X (toggle): Align 1.0m in front & 0.5m left of the currently/last seen tag
+    // Uses direct camera alignment if FrontCamera sees a tag, or falls back to field-pose navigation
+    driverController.x()
+        .and(this::teleopControllerReady)
+        .toggleOnTrue(
+            Commands.either(
+                    new AprilTagAlignment(swerve, vision, -1, 1.0, 0.5),
+                    alignToSeenTag(1.0, 0.5),
+                    vision::frontHasTarget)
+                .until(() -> !teleopControllerReady()));
+
+    // Button Y (toggle): After 0.5s delay, reset swerve wheels to face default forward (0 rad)
     driverController.y()
         .and(this::teleopControllerReady)
         .toggleOnTrue(
@@ -73,16 +87,19 @@ public class RobotContainer {
                 .until(() -> !teleopControllerReady())
                 .finallyDo(swerve::stop));
 
-    driverController.a()
+    // D-Pad Up (POV 0, toggle): Reach Goal — Path-plan from tag to tag across the Rebuilt field WITHOUT seeing them
+    driverController.povUp()
         .and(this::teleopControllerReady)
         .toggleOnTrue(
-            faceTag(25)
+            runTagSequence(idSequence, 1.0, 0.5)
                 .until(() -> !teleopControllerReady()));
 
+    // Left Bumper: Reset gyro heading when sticks are neutral
     driverController.leftBumper()
         .and(() -> DriverStation.isDisabled() || DriverStation.isTeleopEnabled())
         .onTrue(Commands.runOnce(this::resetHeadingWhenNeutral).ignoringDisable(true));
 
+    // Right Bumper: Toggle Field-Relative / Robot-Relative driving
     driverController.rightBumper()
         .and(DriverStation::isTeleopEnabled)
         .onTrue(Commands.runOnce(swerveDrive::toggleDriveMode));
@@ -97,18 +114,18 @@ public class RobotContainer {
   }
 
   public Command faceTag(int tagId) {
-    return new FieldTagNavigation(swerve, vision, tagId, true, 1.0, 0.0);
+    return new FieldTagNavigation(swerve, vision, tagId, true, 1.0, 0.0, false);
   }
 
   public FieldTagNavigation alignToTag(int tagId, double distance, double left) {
-    return new FieldTagNavigation(swerve, vision, tagId, false, distance, left);
+    return new FieldTagNavigation(swerve, vision, tagId, false, distance, left, true);
   }
 
   public FieldTagNavigation alignToSeenTag(double distance, double left) {
-    return new FieldTagNavigation(swerve, vision, -1, false, distance, left);
+    return new FieldTagNavigation(swerve, vision, -1, false, distance, left, true);
   }
 
-  /** Clear routes only abort on failure */
+  /** Multi-tag field path-planning sequence (aborts safely on leg failure) */
   public Command runTagSequence(int[] tagIds) {
     return runTagSequence(tagIds, 1.0, 0.5);
   }
