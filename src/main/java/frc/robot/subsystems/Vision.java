@@ -61,7 +61,7 @@ public class Vision extends SubsystemBase {
     AprilTagFieldLayout loadedLayout;
     boolean layoutLoaded = true;
     try {
-      loadedLayout = AprilTagFieldLayout.loadField(AprilTagFields.kDefaultField);
+      loadedLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2025ReefscapeWelded);
     } catch (Exception ex) {
       layoutLoaded = false;
       DriverStation.reportError("Failed to load AprilTagFieldLayout: " + ex.getMessage(), false);

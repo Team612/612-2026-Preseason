@@ -120,7 +120,7 @@ public final class Constants {
     // Motor rotations per wheel rotation
     public static final double kDriveReduction = 6.75;
 
-    public static final double kMaxSpeedMetersPerSecond = 2.25;
+    public static final double kMaxSpeedMetersPerSecond = 3.25;
 
     public static final double kMinimumModuleSpeedMetersPerSecond = 0.03;
 
