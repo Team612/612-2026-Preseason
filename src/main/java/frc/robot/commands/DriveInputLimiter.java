@@ -45,8 +45,8 @@ final class DriveInputLimiter {
     } else {
       double scale = MathUtil.applyDeadband(Math.min(stickMagnitude, 1.0), deadband)
           / stickMagnitude;
-      forward = forward * (scale);
-      strafe = strafe * (scale);
+      forward = forward * scale;
+      strafe = strafe * scale;
     }
     rotation = MathUtil.applyDeadband(MathUtil.clamp(rotation, -1.0, 1.0), deadband);
 
@@ -58,13 +58,13 @@ final class DriveInputLimiter {
         * Constants.SwerveConstants.kMaxAngularSpeedRadPerSec * radius
         / Constants.SwerveConstants.kMaxSpeedMetersPerSecond;
     double scale = Math.max(1.0, translationDemand + rotationDemand);
-    forward = forward / (scale);
-    strafe = strafe / (scale);
-    rotation = rotation / (scale);
+    forward = forward / scale;
+    strafe = strafe / scale;
+    rotation = rotation / scale;
 
     Translation2d requestedTranslation = new Translation2d(forward, strafe);
     Translation2d change = requestedTranslation.minus(limitedTranslation);
-    // Faster braking only for same direction slowdowns
+    // Faster braking only for same-direction slowdowns
     double cross = requestedTranslation.getX() * limitedTranslation.getY()
         - requestedTranslation.getY() * limitedTranslation.getX();
     double dot = requestedTranslation.getX() * limitedTranslation.getX()
@@ -75,53 +75,28 @@ final class DriveInputLimiter {
         && rotation * limitedRotation >= 0.0;
 
     double accelScale = Math.max(0.05, accelerationRateScale);
-    double translationRate;
-    if (translationBraking) {
-      translationRate = Constants.OperatorConstants.kTranslationReleaseSlewRatePerSecond;
-    } else {
-      translationRate = Constants.OperatorConstants.kTranslationSlewRatePerSecond * accelScale;
-    }
-    double rotationRate;
-    if (rotationBraking) {
-      rotationRate = Constants.OperatorConstants.kRotationReleaseSlewRatePerSecond;
-    } else {
-      rotationRate = Constants.OperatorConstants.kRotationSlewRatePerSecond * accelScale;
-    }
+    double translationRate = translationBraking
+        ? Constants.OperatorConstants.kTranslationReleaseSlewRatePerSecond
+        : Constants.OperatorConstants.kTranslationSlewRatePerSecond * accelScale;
+    double rotationRate = rotationBraking
+        ? Constants.OperatorConstants.kRotationReleaseSlewRatePerSecond
+        : Constants.OperatorConstants.kRotationSlewRatePerSecond * accelScale;
+
     double rotationChange = rotation - limitedRotation;
-    double translationSeconds = 0.0;
-    if (translationRate > 0.0) {
-      translationSeconds = change.getNorm() / translationRate;
-    }
-    double rotationSeconds = 0.0;
-    if (rotationRate > 0.0) {
-      rotationSeconds = Math.abs(rotationChange) / rotationRate;
-    }
-    // Share acceleration brake independently
-    double translationAccelerationSeconds;
-    if (translationBraking) {
-      translationAccelerationSeconds = 0.0;
-    } else {
-      translationAccelerationSeconds = translationSeconds;
-    }
-    double rotationAccelerationSeconds;
-    if (rotationBraking) {
-      rotationAccelerationSeconds = 0.0;
-    } else {
-      rotationAccelerationSeconds = rotationSeconds;
-    }
+    double translationSeconds = translationRate > 0.0 ? change.getNorm() / translationRate : 0.0;
+    double rotationSeconds = rotationRate > 0.0 ? Math.abs(rotationChange) / rotationRate : 0.0;
+
+    double translationAccelerationSeconds = translationBraking ? 0.0 : translationSeconds;
+    double rotationAccelerationSeconds = rotationBraking ? 0.0 : rotationSeconds;
     double accelerationSeconds = translationAccelerationSeconds + rotationAccelerationSeconds;
-    double translationFraction;
-    if (translationBraking) {
-      translationFraction = rampFraction(elapsedSeconds, translationSeconds);
-    } else {
-      translationFraction = rampFraction(elapsedSeconds, accelerationSeconds);
-    }
-    double rotationFraction;
-    if (rotationBraking) {
-      rotationFraction = rampFraction(elapsedSeconds, rotationSeconds);
-    } else {
-      rotationFraction = rampFraction(elapsedSeconds, accelerationSeconds);
-    }
+
+    double translationFraction = translationBraking
+        ? rampFraction(elapsedSeconds, translationSeconds)
+        : rampFraction(elapsedSeconds, accelerationSeconds);
+    double rotationFraction = rotationBraking
+        ? rampFraction(elapsedSeconds, rotationSeconds)
+        : rampFraction(elapsedSeconds, accelerationSeconds);
+
     limitedTranslation = limitedTranslation.plus(change.times(translationFraction));
     limitedRotation = limitedRotation + (rotationChange * rotationFraction);
     return new ChassisSpeeds(
@@ -139,21 +114,26 @@ final class DriveInputLimiter {
   private static double rampFraction(double elapsedSeconds, double requiredSeconds) {
     if (requiredSeconds > 0.0) {
       return Math.min(1.0, elapsedSeconds / requiredSeconds);
-    } else {
-      return 1.0;
     }
+    return 1.0;
   }
 
   void rotateReferenceFrame(Rotation2d rotation) {
     if (rotation == null || !Double.isFinite(rotation.getRadians())) {
       return;
     }
+    double forwardScale = Constants.OperatorConstants.kForwardSpeedScale;
+    double strafeScale = Constants.OperatorConstants.kStrafeSpeedScale;
+    if (Math.abs(forwardScale) < 1e-9 || Math.abs(strafeScale) < 1e-9) {
+      reset();
+      return;
+    }
     Translation2d scaled = new Translation2d(
-        limitedTranslation.getX() * Constants.OperatorConstants.kForwardSpeedScale,
-        limitedTranslation.getY() * Constants.OperatorConstants.kStrafeSpeedScale).rotateBy(rotation);
+        limitedTranslation.getX() * forwardScale,
+        limitedTranslation.getY() * strafeScale).rotateBy(rotation);
     limitedTranslation = new Translation2d(
-        scaled.getX() / Constants.OperatorConstants.kForwardSpeedScale,
-        scaled.getY() / Constants.OperatorConstants.kStrafeSpeedScale);
+        scaled.getX() / forwardScale,
+        scaled.getY() / strafeScale);
   }
 
   void reset() {

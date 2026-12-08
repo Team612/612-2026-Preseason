@@ -232,7 +232,7 @@ public class AprilTagAlignment extends Command {
 
     private void followPosition(double x, double y) {
         double errorX = x - targetDistance;
-        double errorY = y + lateralOffset;
+        double errorY = y - lateralOffset;
         double bearing = Math.atan2(y, x);
 
         double vx = calculateOutput(

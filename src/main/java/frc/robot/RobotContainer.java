@@ -43,6 +43,7 @@ public class RobotContainer {
     // 0.0 = no external mechanism load (100% swerve power available); 1.0 = max external load
     SmartDashboard.putNumber("Power/ExternalLoadOverride", 0.0);
     swerve.setExternalLoadSupplier(this::computeExternalLoadDemand);
+    swerve.setDetectedTagsSupplier(vision::getActiveDetectedTagPoses);
 
     autonomousChooser.setDefaultOption("Do nothing", "NONE");
     autonomousChooser.addOption("Forward 0.5 m/s for 5 seconds", "FORWARD");
@@ -63,11 +64,14 @@ public class RobotContainer {
             alignToTag(25, 1.0, 0.5)
                 .until(() -> !teleopControllerReady()));
 
+    // Toggle Y: after 0.5s delay, reset swerve wheels to face default forward (0 rad)
     driverController.y()
         .and(this::teleopControllerReady)
         .toggleOnTrue(
-            runTagSequence(idSequence, 1.0, 0.5)
-                .until(() -> !teleopControllerReady()));
+            Commands.waitSeconds(0.5)
+                .andThen(Commands.run(swerve::resetWheelsToForward, swerve))
+                .until(() -> !teleopControllerReady())
+                .finallyDo(swerve::stop));
 
     driverController.a()
         .and(this::teleopControllerReady)

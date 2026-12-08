@@ -49,16 +49,13 @@ public class Vision extends SubsystemBase {
   private double lastSeenTagDistanceMeters = Double.NaN;
   private double lastSeenTagTimestampSeconds = Double.NEGATIVE_INFINITY;
   private final List<Pose2d> activeDetectedTagPoses = new ArrayList<>();
+  private final List<Integer> activeDetectedTagIds = new ArrayList<>();
 
   public Vision(VisionMeasurementConsumer measurementConsumer) {
-    if (measurementConsumer != null) {
-      this.measurementConsumer = measurementConsumer;
-    } else {
-      this.measurementConsumer = (pose, ts, std) -> {
-      };
-    }
+    this.measurementConsumer = measurementConsumer != null
+        ? measurementConsumer
+        : (pose, ts, std) -> {};
 
-    // Match the event layout
     this.fieldLayout = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded);
 
     this.frontCamera = new PhotonCamera(VisionConstants.kFrontCameraName);
@@ -74,6 +71,7 @@ public class Vision extends SubsystemBase {
   @Override
   public void periodic() {
     activeDetectedTagPoses.clear();
+    activeDetectedTagIds.clear();
 
     List<PhotonPipelineResult> frontUnread = frontCamera.getAllUnreadResults();
     if (!frontUnread.isEmpty()) {
@@ -98,6 +96,15 @@ public class Vision extends SubsystemBase {
     SmartDashboard.putNumber("Vision/BackBestTagId", getBackBestTagId());
     SmartDashboard.putNumber("Vision/LastSeenTagId", lastSeenTagId);
     SmartDashboard.putNumber("Vision/LastSeenTagDistanceMeters", lastSeenTagDistanceMeters);
+    SmartDashboard.putString("Vision/ActiveTagIds", activeDetectedTagIds.toString());
+    double[] tagCoords = new double[activeDetectedTagPoses.size() * 3];
+    for (int i = 0; i < activeDetectedTagPoses.size(); i++) {
+      Pose2d p = activeDetectedTagPoses.get(i);
+      tagCoords[i * 3] = p.getX();
+      tagCoords[i * 3 + 1] = p.getY();
+      tagCoords[i * 3 + 2] = p.getRotation().getDegrees();
+    }
+    SmartDashboard.putNumberArray("Vision/DetectedTagPoses", tagCoords);
   }
 
   private void recordSeenTags(PhotonPipelineResult result) {
@@ -123,6 +130,9 @@ public class Vision extends SubsystemBase {
       }
       Pose2d tagFieldPose2d = layoutTagPose.get().toPose2d();
       activeDetectedTagPoses.add(tagFieldPose2d);
+      if (!activeDetectedTagIds.contains(fiducialId)) {
+        activeDetectedTagIds.add(fiducialId);
+      }
 
       Transform3d camToTarget = target.getBestCameraToTarget();
       double distanceMeters = Double.NaN;
@@ -202,18 +212,15 @@ public class Vision extends SubsystemBase {
         continue;
       }
       numTags++;
-      avgDist = avgDist + (tagPose
-              .get()
-              .toPose2d()
-              .getTranslation()
-              .getDistance(estimatedPose.estimatedPose.toPose2d().getTranslation()));
+      avgDist += tagPose.get().toPose2d().getTranslation()
+          .getDistance(estimatedPose.estimatedPose.toPose2d().getTranslation());
     }
 
     if (numTags == 0) {
       return VecBuilder.fill(Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE);
     }
 
-    avgDist = avgDist / (numTags);
+    avgDist /= numTags;
 
     if (numTags == 1) {
       PhotonTrackedTarget bestTarget = targets.get(0);
@@ -225,12 +232,9 @@ public class Vision extends SubsystemBase {
       }
     }
 
-    Matrix<N3, N1> baseStdDevs;
-    if (numTags > 1) {
-      baseStdDevs = VisionConstants.kMultiTagStdDevs;
-    } else {
-      baseStdDevs = VisionConstants.kSingleTagStdDevs;
-    }
+    Matrix<N3, N1> baseStdDevs = numTags > 1
+        ? VisionConstants.kMultiTagStdDevs
+        : VisionConstants.kSingleTagStdDevs;
 
     double scale = 1.0 + (avgDist * avgDist / 30.0);
     return baseStdDevs.times(scale);
@@ -245,6 +249,9 @@ public class Vision extends SubsystemBase {
   }
 
   private boolean hasFreshTargets(PhotonPipelineResult result) {
+    if (result == null) {
+      return false;
+    }
     double age = Timer.getFPGATimestamp() - result.getTimestampSeconds();
     return result.hasTargets() && Double.isFinite(age)
         && age >= 0.0 && age <= VisionConstants.MAX_FRAME_AGE;
@@ -307,17 +314,11 @@ public class Vision extends SubsystemBase {
   }
 
   public int getFrontBestTagId() {
-    if (frontHasTarget()) {
-      return frontLatestResult.getBestTarget().getFiducialId();
-    }
-    return -1;
+    return frontHasTarget() ? frontLatestResult.getBestTarget().getFiducialId() : -1;
   }
 
   public int getBackBestTagId() {
-    if (backHasTarget()) {
-      return backLatestResult.getBestTarget().getFiducialId();
-    }
-    return -1;
+    return backHasTarget() ? backLatestResult.getBestTarget().getFiducialId() : -1;
   }
 
   public Optional<PhotonTrackedTarget> getFrontTarget(int tagId) {

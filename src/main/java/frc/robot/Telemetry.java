@@ -46,6 +46,11 @@ public class Telemetry {
     private final DoubleArrayPublisher fieldPub = table.getDoubleArrayTopic("robotPose").publish();
     private final StringPublisher fieldTypePub = table.getStringTopic(".type").publish();
 
+    // Programming / Elastic live tracking table
+    private final NetworkTable programmingTable = inst.getTable("Programming");
+    private final DoubleArrayPublisher liveTrackPub = programmingTable.getDoubleArrayTopic("LivePose2027Map").publish();
+    private final StringPublisher liveTrackTypePub = programmingTable.getStringTopic(".type").publish();
+
     private final Mechanism2d[] m_moduleMechanisms = new Mechanism2d[] {
         new Mechanism2d(1, 1),
         new Mechanism2d(1, 1),
@@ -97,16 +102,19 @@ public class Telemetry {
         SignalLogger.writeDouble("DriveState/OdometryPeriod", period, "seconds");
 
         fieldTypePub.set("Field2d");
+        liveTrackTypePub.set("Field2d");
 
         m_poseArray[0] = pose.getX();
         m_poseArray[1] = pose.getY();
         m_poseArray[2] = pose.getRotation().getDegrees();
         fieldPub.set(m_poseArray);
+        liveTrackPub.set(m_poseArray);
 
+        double denom = 2.0 * Math.max(1e-6, MaxSpeed);
         for (int i = 0; i < 4; ++i) {
             m_moduleSpeeds[i].setAngle(states[i].angle);
             m_moduleDirections[i].setAngle(states[i].angle);
-            m_moduleSpeeds[i].setLength(states[i].speedMetersPerSecond / (2 * MaxSpeed));
+            m_moduleSpeeds[i].setLength(states[i].speedMetersPerSecond / denom);
         }
     }
 }

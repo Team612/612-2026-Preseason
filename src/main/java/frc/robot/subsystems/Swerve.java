@@ -17,6 +17,7 @@ import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import com.ctre.phoenix6.SignalLogger;
 import frc.robot.Telemetry;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.DoubleSupplier;
 import static edu.wpi.first.units.Units.*;
@@ -48,6 +49,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   private double odometryStarted = Double.POSITIVE_INFINITY;
 
   private DoubleSupplier externalLoadSupplier = () -> 0.0;
+  private java.util.function.Supplier<List<Pose2d>> detectedTagsSupplier = List::of;
   private double activeExternalLoad;
   private double activeSwervePowerScale = 1.0;
   private double activeAccelerationSlewScale = 1.0;
@@ -58,6 +60,11 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     SmartDashboard.putNumber("Navigation/GoalXMeters", pose.getX());
     SmartDashboard.putNumber("Navigation/GoalYMeters", pose.getY());
     SmartDashboard.putNumber("Navigation/GoalHeadingDegrees", pose.getRotation().getDegrees());
+    field.getObject("NavigationGoal").setPose(pose);
+  }
+
+  public void setDetectedTagsSupplier(java.util.function.Supplier<List<Pose2d>> supplier) {
+    this.detectedTagsSupplier = supplier != null ? supplier : List::of;
   }
 
   public boolean hasFieldPose() {
@@ -110,10 +117,9 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       } else if (batteryVolts < Constants.PowerManagementConstants.kLowBatteryThresholdVolts) {
         double span = Constants.PowerManagementConstants.kLowBatteryThresholdVolts
             - Constants.PowerManagementConstants.kCriticalBatteryVolts;
-        double t = 0.0;
-        if (span > 1e-6) {
-          t = (batteryVolts - Constants.PowerManagementConstants.kCriticalBatteryVolts) / span;
-        }
+        double t = span > 1e-6
+            ? (batteryVolts - Constants.PowerManagementConstants.kCriticalBatteryVolts) / span
+            : 0.0;
         voltageScale = MathUtil.interpolate(
             Constants.PowerManagementConstants.kMinSwervePowerScale, 1.0, t);
       }
@@ -200,7 +206,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     hardwareEnabled = validIds;
     if (!hardwareEnabled) {
       DriverStation.reportError(
-
           "Swerve outputs disabled: CAN IDs must be 0 to 62, with unique Talon FX IDs and unique CANcoder IDs.",
           false);
     }
@@ -217,12 +222,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     }
 
     Rotation2d heading = readHeading();
-    Rotation2d initialHeading;
-    if (heading != null) {
-      initialHeading = heading;
-    } else {
-      initialHeading = new Rotation2d();
-    }
+    Rotation2d initialHeading = heading != null ? heading : new Rotation2d();
     odometry = new SwerveDrivePoseEstimator(KINEMATICS, initialHeading, initialPositions, new Pose2d(),
         Constants.VisionConstants.kOdometryStdDevs, Constants.VisionConstants.kMultiTagStdDevs);
     SmartDashboard.putData("Field", field);
@@ -243,7 +243,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     SwerveModuleState[] targetStates = getWheelStates(robotRelativeSpeeds);
     for (int index = 0; index < modules.length; index++) {
       if (!modules[index].setState(targetStates[index])) {
-
         stop();
         reportStatus();
         return false;
@@ -253,7 +252,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   }
 
   private static SwerveModuleState[] getWheelStates(ChassisSpeeds speeds) {
-
     double low = 0.0;
     double high = 1.0;
     double scale = 1.0;
@@ -291,11 +289,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
 
   public Rotation2d getOperatorRelativeHeading() {
     Rotation2d heading = readHeading();
-    if (heading == null) {
-      return null;
-    } else {
-      return heading.minus(operatorPerspective);
-    }
+    return heading != null ? heading.minus(operatorPerspective) : null;
   }
 
   public boolean driveOperatorRelative(ChassisSpeeds speeds) {
@@ -309,6 +303,13 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
 
   public boolean pointWheelsAt(Rotation2d direction) {
     return pointWheels(new Rotation2d[] {direction, direction, direction, direction});
+  }
+
+  /** Resets all swerve modules to face default forward (0 rad). */
+  public boolean resetWheelsToForward() {
+    boolean ok = pointWheelsAt(Rotation2d.kZero);
+    SmartDashboard.putBoolean("Swerve/WheelsResetForwardOK", ok);
+    return ok;
   }
 
   public boolean brake() {
@@ -352,82 +353,46 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       }
     }
 
-    // Fuse smoothly into SwerveDrivePoseEstimator instead of abruptly resetting pose,
-    // preventing sudden field/view jumps when alignment starts or a tag is first seen.
     odometry.addVisionMeasurement(pose, timestampSeconds, stdDevs);
     lastFieldFix = now;
   }
 
   public Optional<Pose2d> samplePoseAt(double timestampSeconds) {
-    if (odometryInitialized) {
-      return odometry.sampleAt(timestampSeconds);
-    } else {
-      return Optional.empty();
-    }
+    return odometryInitialized ? odometry.sampleAt(timestampSeconds) : Optional.empty();
   }
 
   public Command sysId(boolean steer, boolean dynamic, SysIdRoutine.Direction direction) {
-    String name;
-    if (steer) {
-      name = "SwerveSteer";
-    } else {
-      name = "SwerveTranslation";
-    }
+    String name = steer ? "SwerveSteer" : "SwerveTranslation";
     SysIdRoutineLog stateLog = new SysIdRoutineLog(name);
-    double limit;
-    if (steer) {
-      limit = Constants.SwerveConstants.kMaxTurnVolts;
-    } else {
-      limit = Constants.SwerveConstants.kMaxDriveVolts;
-    }
+    double limit = steer ? Constants.SwerveConstants.kMaxTurnVolts : Constants.SwerveConstants.kMaxDriveVolts;
     SysIdRoutine routine = new SysIdRoutine(
         new SysIdRoutine.Config(Volts.of(1).per(Second), Volts.of(Math.min(2.0, limit)),
             Seconds.of(Math.min(10.0, limit)), state -> {
               stateLog.recordState(state);
               SignalLogger.writeString(name + "_State", state.toString());
             }),
-        new SysIdRoutine.Mechanism(voltage -> {
-          characterize(steer, voltage.in(Volts));
-        },
+        new SysIdRoutine.Mechanism(voltage -> characterize(steer, voltage.in(Volts)),
             log -> {
               for (SwerveModule module : modules) {
                 module.logCharacterization(log, steer);
               }
             }, this, name));
-    Command align;
-    if (steer) {
-      align = Commands.none();
-    } else {
-      align = run(() -> {
-        if (!pointWheelsAt(Rotation2d.kZero)) {
-          characterizationFailed = true;
-        }
-      }).until(() -> {
-        return allWheelsForward();
-      }).withTimeout(3.0);
-    }
-    Command characterization;
-    if (dynamic) {
-      characterization = routine.dynamic(direction);
-    } else {
-      characterization = routine.quasistatic(direction);
-    }
+    Command align = steer
+        ? Commands.none()
+        : run(() -> {
+            if (!pointWheelsAt(Rotation2d.kZero)) {
+              characterizationFailed = true;
+            }
+          }).until(this::allWheelsForward).withTimeout(3.0);
+    Command characterization = dynamic ? routine.dynamic(direction) : routine.quasistatic(direction);
     return runOnce(() -> {
       stop();
       characterizationFailed = false;
     }).andThen(align, characterization
-        .onlyIf(() -> {
-          return !characterizationFailed && (steer || allWheelsForward());
-        }))
-        .until(() -> {
-          return characterizationFailed || !DriverStation.isTestEnabled() || !isReady();
-        })
-        .finallyDo(() -> {
-          this.stop();
-        })
-        .onlyIf(() -> {
-          return DriverStation.isTestEnabled() && isStopped();
-        });
+        .onlyIf(() -> !characterizationFailed && (steer || allWheelsForward())))
+        .until(() -> characterizationFailed || !DriverStation.isTestEnabled() || !isReady())
+        .finallyDo(this::stop)
+        .onlyIf(() -> DriverStation.isTestEnabled() && isStopped());
   }
 
   private boolean allWheelsForward() {
@@ -476,12 +441,7 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
       }
     }
     double now = Timer.getFPGATimestamp();
-    double elapsedSeconds;
-    if (lastTelemetryTimestamp == 0.0) {
-      elapsedSeconds = 0.0;
-    } else {
-      elapsedSeconds = now - lastTelemetryTimestamp;
-    }
+    double elapsedSeconds = lastTelemetryTimestamp == 0.0 ? 0.0 : now - lastTelemetryTimestamp;
     telemetry.telemeterize(getPose(), KINEMATICS.toChassisSpeeds(states), states, targets,
         positions, now, elapsedSeconds);
     lastTelemetryTimestamp = now;
@@ -559,7 +519,6 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     return true;
   }
 
-  // Require zero demand and stopped wheels
   public boolean isStopped() {
     if (!isReady() || commandedSpeeds.vxMetersPerSecond != 0.0
         || commandedSpeeds.vyMetersPerSecond != 0.0
@@ -645,11 +604,9 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     publishTelemetry();
     if (!operatorPerspectiveApplied || DriverStation.isDisabled()) {
       DriverStation.getAlliance().ifPresent(alliance -> {
-        if (alliance == DriverStation.Alliance.Red) {
-          operatorPerspective = Rotation2d.k180deg;
-        } else {
-          operatorPerspective = Rotation2d.kZero;
-        }
+        operatorPerspective = alliance == DriverStation.Alliance.Red
+            ? Rotation2d.k180deg
+            : Rotation2d.kZero;
         operatorPerspectiveApplied = true;
       });
     }
@@ -686,8 +643,12 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
   }
 
   private void updateDashboard() {
-    field.setRobotPose(getPose());
+    Pose2d currentPose = getPose();
+    field.setRobotPose(currentPose);
+    List<Pose2d> tags = detectedTagsSupplier.get();
+    field.getObject("AprilTags").setPoses(tags);
     SmartDashboard.putBoolean("Navigation/Localized", hasFieldPose());
+    SmartDashboard.putNumber("Vision/ActiveTagCount", tags.size());
     telemetryCycleCount++;
     if (telemetryCycleCount % 5 != 0) {
       return;
@@ -711,19 +672,14 @@ public class Swerve extends SubsystemBase implements frc.robot.navigation.FieldD
     SmartDashboard.putBoolean("Swerve/HardwareEnabled", hardwareEnabled);
     Rotation2d fieldHeading = readHeading();
     SmartDashboard.putBoolean("Swerve/PigeonConnected", fieldHeading != null);
-    double fieldHeadingDegrees;
-    if (fieldHeading != null) {
-      fieldHeadingDegrees = fieldHeading.getDegrees();
-    } else {
-      fieldHeadingDegrees = Double.NaN;
-    }
+    double fieldHeadingDegrees = fieldHeading != null ? fieldHeading.getDegrees() : Double.NaN;
     SmartDashboard.putNumber("Swerve/FieldHeadingDegrees", fieldHeadingDegrees);
     SmartDashboard.putBoolean("Swerve/HeadingResetRequired", headingResetRequired);
     SmartDashboard.putBoolean("Swerve/OdometryUpdating", odometryInitialized);
     SmartDashboard.putBoolean("Swerve/ModulesReady", isReady());
-    SmartDashboard.putNumber("Swerve/PoseXMeters", getPose().getX());
-    SmartDashboard.putNumber("Swerve/PoseYMeters", getPose().getY());
-    SmartDashboard.putNumber("Swerve/PoseHeadingDegrees", getPose().getRotation().getDegrees());
+    SmartDashboard.putNumber("Swerve/PoseXMeters", currentPose.getX());
+    SmartDashboard.putNumber("Swerve/PoseYMeters", currentPose.getY());
+    SmartDashboard.putNumber("Swerve/PoseHeadingDegrees", currentPose.getRotation().getDegrees());
     for (SwerveModule module : modules) {
       module.updateDashboard();
     }

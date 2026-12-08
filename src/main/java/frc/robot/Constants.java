@@ -99,13 +99,14 @@ public final class Constants {
 
     public static final double kRotationSpeedScale = 1.0;
 
-    public static final double kTranslationSlewRatePerSecond = 3.20;
-    public static final double kRotationSlewRatePerSecond = 3.20;
+    // Relaxed slew rate limits
+    public static final double kTranslationSlewRatePerSecond = 8.0; // Old: 3.20
+    public static final double kRotationSlewRatePerSecond = 8.0; // Old: 3.20
 
-    public static final double kTranslationReleaseSlewRatePerSecond = 5.0;
-    public static final double kRotationReleaseSlewRatePerSecond = 5.0;
+    public static final double kTranslationReleaseSlewRatePerSecond = 12.0; // Old: 5.0
+    public static final double kRotationReleaseSlewRatePerSecond = 12.0; // Old: 5.0
 
-    public static final double kMaxLimiterStepSeconds = 0.04;
+    public static final double kMaxLimiterStepSeconds = 0.08; // Old: 0.04
 
     private OperatorConstants() {
     }
@@ -162,7 +163,8 @@ public final class Constants {
         Math.PI * 2.0,
         kMaxSpeedMetersPerSecond / Math.hypot(kWheelBaseMeters / 2.0, kTrackWidthMeters / 2.0));
 
-    public static final double kMaxDriveVolts = 12.0;
+    // Relaxed voltage and slew limits
+    public static final double kMaxDriveVolts = 12.6; // Old: 12.0
 
     // Feedforward V meters per second tune experimentally
     public static final double kDriveKV = 2.0;
@@ -171,19 +173,19 @@ public final class Constants {
     public static final double kDriveKS = 0.0;
     public static final double kDriveKA = 0.0;
 
-    public static final double kDriveVoltageSlewRateVoltsPerSecond = 24.0;
+    public static final double kDriveVoltageSlewRateVoltsPerSecond = 60.0; // Old: 24.0
 
-    public static final double kDriveVoltageMaxStepSeconds = 0.04;
+    public static final double kDriveVoltageMaxStepSeconds = 0.08; // Old: 0.04
 
-    public static final double kDriveOpenLoopRampSeconds = 0.0;
-    public static final double kDriveClosedLoopRampSeconds = 0.0;
-    public static final double kTurnOpenLoopRampSeconds = 0.0;
-    public static final double kTurnClosedLoopRampSeconds = 0.0;
+    public static final double kDriveOpenLoopRampSeconds = 0.0; // Old: 0.0
+    public static final double kDriveClosedLoopRampSeconds = 0.0; // Old: 0.0
+    public static final double kTurnOpenLoopRampSeconds = 0.0; // Old: 0.0
+    public static final double kTurnClosedLoopRampSeconds = 0.0; // Old: 0.0
 
     // Speed correction V meters per second
     public static final double kDriveP = 2.0;
 
-    public static final double kMaxDriveCorrectionVolts = 2.75;
+    public static final double kMaxDriveCorrectionVolts = 4.5; // Old: 2.75
 
     public static final double kStoppedSpeedMetersPerSecond = 0.05;
 
@@ -222,15 +224,15 @@ public final class Constants {
 
     public static final double kMaxTurnAccelRadPerSecSquared = Math.PI * 4.0;
 
-    public static final double kMaxTurnVolts = 12.0;
+    public static final double kMaxTurnVolts = 12.6; // Old: 12.0
 
-    public static final double kDriveSupplyLimitAmps = 40.0;
+    public static final double kDriveSupplyLimitAmps = 50.0; // Old: 40.0
 
-    public static final double kDriveStatorLimitAmps = 60.0;
+    public static final double kDriveStatorLimitAmps = 75.0; // Old: 60.0
 
-    public static final double kTurnSupplyLimitAmps = 25.0;
+    public static final double kTurnSupplyLimitAmps = 30.0; // Old: 25.0
 
-    public static final double kTurnStatorLimitAmps = 40.0;
+    public static final double kTurnStatorLimitAmps = 45.0; // Old: 40.0
 
     public static final ModuleConfiguration kFrontLeft =
         new ModuleConfiguration(

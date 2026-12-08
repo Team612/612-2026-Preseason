@@ -27,6 +27,8 @@ public class SwerveDrive extends Command {
 
   private double lastLimiterTimestampSeconds;
 
+  private boolean hasLimiterTimestamp;
+
   private boolean fieldRelativeMode = true;
 
   private int loopGapCount;
@@ -74,10 +76,10 @@ public class SwerveDrive extends Command {
       return;
     }
 
-    double loopGap = Timer.getFPGATimestamp() - lastLimiterTimestampSeconds;
+    double now = Timer.getFPGATimestamp();
+    double loopGap = hasLimiterTimestamp ? now - lastLimiterTimestampSeconds : 0.0;
     SmartDashboard.putNumber("Drive/LoopElapsedSeconds", loopGap);
-    if (loopGap >= Constants.SwerveConstants.kMotorSafetyExpirationSeconds) {
-
+    if (hasLimiterTimestamp && loopGap >= Constants.SwerveConstants.kMotorSafetyExpirationSeconds) {
       loopGapCount++;
       SmartDashboard.putNumber("Drive/LoopGapCount", loopGapCount);
       SmartDashboard.putString("Drive/LastBlockedReason", "Drive loop gap: ramp restarted");
@@ -89,7 +91,7 @@ public class SwerveDrive extends Command {
     }
 
     SmartDashboard.putString("Drive/Status", "Ready");
-    ChassisSpeeds requestedSpeeds = getSpeeds(forward, strafe, rotation);
+    ChassisSpeeds requestedSpeeds = getSpeeds(forward, strafe, rotation, now);
     updateDashboard(requestedSpeeds);
 
     if (fieldRelativeMode) {
@@ -116,7 +118,6 @@ public class SwerveDrive extends Command {
         inputLimiter.rotateReferenceFrame(heading);
       }
     } else {
-
       resetLimiters();
     }
     fieldRelativeMode = !fieldRelativeMode;
@@ -156,11 +157,12 @@ public class SwerveDrive extends Command {
     return null;
   }
 
-  private ChassisSpeeds getSpeeds(double forward, double strafe, double rotation) {
-
-    double now = Timer.getFPGATimestamp();
-    double elapsedSeconds = Math.max(0.0, now - lastLimiterTimestampSeconds);
+  private ChassisSpeeds getSpeeds(double forward, double strafe, double rotation, double now) {
+    double elapsedSeconds = hasLimiterTimestamp
+        ? Math.max(0.0, now - lastLimiterTimestampSeconds)
+        : Constants.kLoopPeriodSeconds;
     lastLimiterTimestampSeconds = now;
+    hasLimiterTimestamp = true;
     return inputLimiter.calculate(forward, strafe, rotation, elapsedSeconds);
   }
 
@@ -174,6 +176,7 @@ public class SwerveDrive extends Command {
   private void resetLimiters() {
     inputLimiter.reset();
     lastLimiterTimestampSeconds = Timer.getFPGATimestamp();
+    hasLimiterTimestamp = false;
   }
 
   private static void updateDashboard(ChassisSpeeds requestedSpeeds) {
