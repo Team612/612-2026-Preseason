@@ -120,7 +120,7 @@ public final class Constants {
     // Motor rotations per wheel rotation
     public static final double kDriveReduction = 6.75;
 
-    public static final double kMaxSpeedMetersPerSecond = 3.25;
+    public static final double kMaxSpeedMetersPerSecond = 3.75;
 
     public static final double kMinimumModuleSpeedMetersPerSecond = 0.03;
 
@@ -131,7 +131,7 @@ public final class Constants {
         kMaxSpeedMetersPerSecond / Math.hypot(kWheelBaseMeters / 2.0, kTrackWidthMeters / 2.0));
 
     // Relaxed voltage and slew limits
-    public static final double kMaxDriveVolts = 12.6; // Old: 12.0
+    public static final double kMaxDriveVolts = 12.0; // Old: 12.0
 
     public static final double kDriveKV = 2.0;
     public static final double kDriveKS = 0.0;
