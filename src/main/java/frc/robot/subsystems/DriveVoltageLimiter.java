@@ -3,12 +3,12 @@ package frc.robot.subsystems;
 import edu.wpi.first.math.MathUtil;
 import java.util.function.DoubleSupplier;
 
-/** Per-module voltage history, with bounded elapsed time and watchdog-gap recovery. */
 final class DriveVoltageLimiter {
-  private final double rate;
+  private final double baseRate;
   private final double maxStepSeconds;
   private final double expirationSeconds;
   private final DoubleSupplier clock;
+  private double rateScale = 1.0;
   private double voltage;
   private double timestamp;
 
@@ -19,11 +19,23 @@ final class DriveVoltageLimiter {
         || !Double.isFinite(expirationSeconds) || expirationSeconds <= maxStepSeconds) {
       throw new IllegalArgumentException("Invalid drive voltage slew rate or timing limits");
     }
-    this.rate = rate;
+    this.baseRate = rate;
     this.maxStepSeconds = maxStepSeconds;
     this.expirationSeconds = expirationSeconds;
     this.clock = java.util.Objects.requireNonNull(clock);
     reset();
+  }
+
+  void setRateScale(double scale) {
+    if (!Double.isFinite(scale)) {
+      this.rateScale = 0.0;
+      return;
+    }
+    this.rateScale = MathUtil.clamp(scale, 0.0, 1.0);
+  }
+
+  double getEffectiveRate() {
+    return baseRate * rateScale;
   }
 
   double calculate(double targetVolts) {
@@ -32,20 +44,22 @@ final class DriveVoltageLimiter {
     timestamp = now;
     if (!Double.isFinite(targetVolts) || !Double.isFinite(elapsed)
         || elapsed < 0.0 || elapsed >= expirationSeconds) {
-      // A watchdog may have neutralized the motor. Never resume from stale output history.
       voltage = 0.0;
       return voltage;
     }
-    double step = rate * Math.min(elapsed, maxStepSeconds);
-    if (rate == 0.0) {
-      voltage = targetVolts;
+    double effectiveRate = getEffectiveRate();
+    double step = effectiveRate * Math.min(elapsed, maxStepSeconds);
+    if (effectiveRate <= 0.0) {
+      if (Math.abs(targetVolts) < Math.abs(voltage)) {
+        voltage = targetVolts;
+      }
     } else {
       voltage = voltage + MathUtil.clamp(targetVolts - voltage, -step, step);
     }
     return voltage;
   }
 
-  /** Explicit stops bypass the ramp and clear both output and elapsed-time history. */
+  /** Stops bypass the ramp */
   void reset() {
     voltage = 0.0;
     timestamp = clock.getAsDouble();

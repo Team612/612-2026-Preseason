@@ -25,72 +25,73 @@ import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import frc.robot.Constants;
 
-// warning, comments here are ai generated (this is the only file with that problem)
-
-// Controls one wheel and its steering.
 public class SwerveModule {
-  // Dashboard and fault message
+
   private final String name;
-  // CAN IDs, directions, and forward offset.
+
   private final Constants.ModuleConfiguration configuration;
-  // Drive motor; null if hardware is disabled.
+
   private final TalonFX driveMotor;
-  // Steering motor; null if hardware is disabled.
+
   private final TalonFX turnMotor;
-  // Steering encoder; null if hardware is disabled.
+
   private final CANcoder encoder;
-  // Cleared after configuration n reset
+
   private boolean configurationSuccessful;
-  // Disabled configuration retry
+
   private double nextConfigurationRetrySeconds;
-  // Reusable drive voltage request.
+
   private final VoltageOut driveVoltageRequest = new VoltageOut(0.0);
-  // Reusable steering voltage request.
+
   private final VoltageOut turnVoltageRequest = new VoltageOut(0.0);
-  // Steering profile uses radians and rad/s.
+
   private final ProfiledPIDController turnController = new ProfiledPIDController(
       Constants.SwerveConstants.kTurnP, Constants.SwerveConstants.kTurnI,
       Constants.SwerveConstants.kTurnD,
       new TrapezoidProfile.Constraints(Constants.SwerveConstants.kMaxTurnRadPerSec,
           Constants.SwerveConstants.kMaxTurnAccelRadPerSecSquared), Constants.kLoopPeriodSeconds);
-  // Previous target for replanning and telemetry.
+
   private Rotation2d lastTargetAngle = new Rotation2d();
-  // Tracks whether the profile has been initialized.
+
   private boolean turnControllerInitialized;
-  // Keeps tolerance hysteresis between loops.
+
   private boolean turnWithinTolerance;
-  // Keeps wheel direction stable near 90 degrees.
+
   private boolean turnOptimizationReversed;
-  // Counts steering profile replans.
+
   private int turnProfileReplanCount;
-  // Last steering rate; NaN if unavailable.
-  private double turnRateRadPerSec = Double.NaN;
-  // Inertia can cause this; it does not prove incorrect inversion.
+
+  private double turnRateRadPerSec = 0.0;
+
   private boolean turnMovingAwayFromTarget;
-  // Uses a lower stop threshold once moving.
+
   private boolean moving;
-  // Wheel speed after alignment compensation.
+
   private double targetSpeedMetersPerSecond;
-  // Normalized wheel speed for telemetry.
+
   private double driveSpeedScale;
-  // Drive feedforward voltage.
+
   private double driveBaseVolts;
   private double previousDriveTarget;
-  // Limited drive feedback correction.
+
   private double driveCorrectionVolts;
-  // Last capped drive voltage.
+
   private double driveVolts;
   private double requestedDriveVolts;
+  private double activeDriveSupplyLimitAmps = Constants.SwerveConstants.kDriveSupplyLimitAmps;
+  private double activeVoltageSlewScale = 1.0;
+
   private final DriveVoltageLimiter driveVoltageLimiter = new DriveVoltageLimiter(
       Constants.SwerveConstants.kDriveVoltageSlewRateVoltsPerSecond,
       Constants.SwerveConstants.kDriveVoltageMaxStepSeconds,
-      Constants.SwerveConstants.kMotorSafetyExpirationSeconds, Timer::getFPGATimestamp);
+      Constants.SwerveConstants.kMotorSafetyExpirationSeconds, () -> {
+        return Timer.getFPGATimestamp();
+      });
   private int deviceResetCount;
   private String lastControlError = "None";
-  // Last capped steering voltage.
+
   private double turnVolts;
 
-  // Creates hardware and enables motor watchdogs.
   public SwerveModule(
       String name, Constants.ModuleConfiguration configuration, boolean hardwareEnabled) {
     this.name = name;
@@ -101,7 +102,6 @@ public class SwerveModule {
       turnMotor = new TalonFX(configuration.turnCanId(), Constants.SwerveConstants.kCanBus);
       encoder = new CANcoder(configuration.encoderCanId(), Constants.SwerveConstants.kCanBus);
       configurationSuccessful = configureHardware();
-      // Watchdogs stop motors if control requests stop.
 
       driveMotor.setExpiration(Constants.SwerveConstants.kMotorSafetyExpirationSeconds);
       turnMotor.setExpiration(Constants.SwerveConstants.kMotorSafetyExpirationSeconds);
@@ -116,7 +116,32 @@ public class SwerveModule {
     }
   }
 
-  // Configures hardware at startup or during a disabled retry.
+  public void applyVariablePowerLimits(double voltageSlewScale, double supplyCurrentLimitAmps) {
+    double clampedSlew = 1.0;
+    if (Double.isFinite(voltageSlewScale)) {
+      clampedSlew = MathUtil.clamp(voltageSlewScale, 0.0, 1.0);
+    }
+    this.activeVoltageSlewScale = clampedSlew;
+    driveVoltageLimiter.setRateScale(clampedSlew);
+
+    double clampedCurrent = Constants.SwerveConstants.kDriveSupplyLimitAmps;
+    if (Double.isFinite(supplyCurrentLimitAmps)) {
+      clampedCurrent = MathUtil.clamp(
+          supplyCurrentLimitAmps, 5.0, Constants.SwerveConstants.kDriveSupplyLimitAmps);
+    }
+
+    if (driveMotor != null && configurationSuccessful
+        && Math.abs(clampedCurrent - activeDriveSupplyLimitAmps) >= Constants.PowerManagementConstants.kCurrentLimitUpdateThresholdAmps) {
+      TalonFXConfiguration updated = motorConfig(true);
+      updated.CurrentLimits.SupplyCurrentLimit = clampedCurrent;
+      updated.CurrentLimits.SupplyCurrentLowerLimit = clampedCurrent;
+      StatusCode status = driveMotor.getConfigurator().apply(updated.CurrentLimits);
+      if (status.isOK()) {
+        activeDriveSupplyLimitAmps = clampedCurrent;
+      }
+    }
+  }
+
   private boolean configureHardware() {
     StatusCode driveStatus =
         driveMotor.getConfigurator().apply(motorConfig(true));
@@ -148,13 +173,13 @@ public class SwerveModule {
         turnMotor.getFault_Undervoltage());
     StatusCode busStatus = ParentDevice.optimizeBusUtilizationForAll(driveMotor, turnMotor, encoder);
     if (!diagnosticStatus.isOK() || !busStatus.isOK()) {
-      // Missing optional telemetry must not prevent driving with ze good control a feedback
       DriverStation.reportWarning(name + " diagnostic CAN setup incomplete: diagnostics="
           + diagnosticStatus + ", bus=" + busStatus, false);
     }
     turnControllerInitialized = false;
     turnWithinTolerance = false;
     turnOptimizationReversed = false;
+    activeDriveSupplyLimitAmps = Constants.SwerveConstants.kDriveSupplyLimitAmps;
     driveMotor.hasResetOccurred();
     turnMotor.hasResetOccurred();
     encoder.hasResetOccurred();
@@ -169,7 +194,6 @@ public class SwerveModule {
     return success;
   }
 
-  // Sets motor direction, brake mode, and current limits.
   private TalonFXConfiguration motorConfig(boolean isDriveMotor) {
     TalonFXConfiguration motorConfiguration = new TalonFXConfiguration();
     if (isDriveMotor) {
@@ -180,7 +204,7 @@ public class SwerveModule {
           Constants.SwerveConstants.kTurnSupplyLimitAmps;
     }
     motorConfiguration.CurrentLimits.SupplyCurrentLimitEnable = true;
-    // Use the declared constant limit, without a vendor specific crap limit
+
     motorConfiguration.CurrentLimits.SupplyCurrentLowerLimit =
         motorConfiguration.CurrentLimits.SupplyCurrentLimit;
     motorConfiguration.CurrentLimits.SupplyCurrentLowerTime = 0.0;
@@ -192,17 +216,9 @@ public class SwerveModule {
           Constants.SwerveConstants.kTurnStatorLimitAmps;
     }
     motorConfiguration.CurrentLimits.StatorCurrentLimitEnable = true;
-    boolean inverted;
-    if (isDriveMotor) {
-      inverted = configuration.driveInverted();
-    } else {
-      inverted = configuration.turnInverted();
-    }
-    if (inverted) {
-      motorConfiguration.MotorOutput.Inverted = InvertedValue.Clockwise_Positive;
-    } else {
-      motorConfiguration.MotorOutput.Inverted = InvertedValue.CounterClockwise_Positive;
-    }
+    boolean inverted = isDriveMotor ? configuration.driveInverted() : configuration.turnInverted();
+    motorConfiguration.MotorOutput.Inverted =
+        inverted ? InvertedValue.Clockwise_Positive : InvertedValue.CounterClockwise_Positive;
     if (isDriveMotor) {
       motorConfiguration.OpenLoopRamps.VoltageOpenLoopRampPeriod =
           Constants.SwerveConstants.kDriveOpenLoopRampSeconds;
@@ -218,7 +234,6 @@ public class SwerveModule {
     return motorConfiguration;
   }
 
-  // Commands wheel speed and angle. False means stop the drivetrain.
   public boolean setState(SwerveModuleState targetState) {
     if (targetState == null || targetState.angle == null
         || !Double.isFinite(targetState.speedMetersPerSecond)
@@ -246,10 +261,9 @@ public class SwerveModule {
       turnControllerInitialized = true;
     }
 
-    double speedThreshold = Constants.SwerveConstants.kMinimumModuleSpeedMetersPerSecond;
-    if (moving) {
-      speedThreshold = Constants.SwerveConstants.kModuleStopSpeedMetersPerSecond;
-    }
+    double speedThreshold = moving
+        ? Constants.SwerveConstants.kModuleStopSpeedMetersPerSecond
+        : Constants.SwerveConstants.kMinimumModuleSpeedMetersPerSecond;
     if (Math.abs(targetState.speedMetersPerSecond) < speedThreshold) {
       stop();
       return configurationSuccessful;
@@ -264,9 +278,6 @@ public class SwerveModule {
     boolean targetCrossedWheel = previousError * nextError < 0.0
         && Math.abs(targetChange) > Constants.SwerveConstants.kTurnToleranceRad;
     if (previouslyReversed != turnOptimizationReversed || targetCrossedWheel) {
-      // Restart the profile when a changed target reverses the turn.
-
-      // Overshoot alone does not trigger a reset.
       resetTurnController(angle);
       turnWithinTolerance = false;
       turnProfileReplanCount++;
@@ -279,7 +290,6 @@ public class SwerveModule {
     return setSpeed(moduleState.speedMetersPerSecond);
   }
 
-  /** Steers at zero drive speed, bypassing the normal low-speed steering hold. */
   public boolean pointAt(Rotation2d target) {
     if (DriverStation.isDisabled() || !isReady() || target == null
         || !Double.isFinite(target.getRadians())) {
@@ -298,14 +308,17 @@ public class SwerveModule {
     moving = false;
     previousDriveTarget = 0.0;
     targetSpeedMetersPerSecond = 0.0;
-    driveSpeedScale = driveBaseVolts = driveCorrectionVolts = driveVolts = requestedDriveVolts = 0.0;
+    driveSpeedScale = 0.0;
+    driveBaseVolts = 0.0;
+    driveCorrectionVolts = 0.0;
+    driveVolts = 0.0;
+    requestedDriveVolts = 0.0;
     driveVoltageLimiter.reset();
     lastTargetAngle = target;
     return acceptControlStatus(driveMotor.setControl(driveVoltageRequest.withOutput(0.0)))
         && setAngle(angle, target);
   }
 
-  /** Raw voltage characterization, with the same health checks and output caps as driving. */
   public boolean characterize(boolean steer, double volts) {
     if (!DriverStation.isTestEnabled() || !isReady() || !Double.isFinite(volts)) {
       stop();
@@ -337,16 +350,14 @@ public class SwerveModule {
     double speed = getSpeed();
     if (angle == null || !Double.isFinite(speed)) {
       return null;
-    } else {
-      return new SwerveModuleState(speed, angle);
     }
+    return new SwerveModuleState(speed, angle);
   }
 
   public SwerveModuleState getTargetState() {
     return new SwerveModuleState(targetSpeedMetersPerSecond, lastTargetAngle);
   }
 
-  /** Logs actual applied voltage, SI wheel travel, and unwrapped encoder angle for SysId. */
   public void logCharacterization(SysIdRoutineLog log, boolean steer) {
     if (!isReady()) {
       return;
@@ -375,15 +386,13 @@ public class SwerveModule {
     }
   }
 
-  // Reduces steering travel and slows misaligned wheels.
   private SwerveModuleState optimizeState(
       SwerveModuleState requestedState, Rotation2d measuredAngle) {
     double error = Math.abs(requestedState.angle.minus(measuredAngle).getRadians());
     double hysteresis = Constants.SwerveConstants.kTurnOptimizationHysteresisRad;
-    double threshold = Math.PI / 2.0 + hysteresis;
-    if (turnOptimizationReversed) {
-      threshold = Math.PI / 2.0 - hysteresis;
-    }
+    double threshold = turnOptimizationReversed
+        ? (Math.PI / 2.0 - hysteresis)
+        : (Math.PI / 2.0 + hysteresis);
     turnOptimizationReversed = error > threshold;
     SwerveModuleState optimizedState =
         new SwerveModuleState(requestedState.speedMetersPerSecond, requestedState.angle);
@@ -391,12 +400,10 @@ public class SwerveModule {
       optimizedState.speedMetersPerSecond *= -1.0;
       optimizedState.angle = optimizedState.angle.rotateBy(Rotation2d.kPi);
     }
-    optimizedState.speedMetersPerSecond *=
-        Math.max(0.0, optimizedState.angle.minus(measuredAngle).getCos());
+    optimizedState.speedMetersPerSecond *= Math.max(0.0, optimizedState.angle.minus(measuredAngle).getCos());
     return optimizedState;
   }
 
-  // Applies steering voltage; rejects invalid feedback or requests.
   private boolean setAngle(Rotation2d angle, Rotation2d targetAngle) {
     double turnRate = getTurnRateRadPerSec();
     turnRateRadPerSec = turnRate;
@@ -405,7 +412,7 @@ public class SwerveModule {
       return false;
     }
     double targetError = targetAngle.minus(angle).getRadians();
-    // Inertia or an external push can also cause this.
+
     turnMovingAwayFromTarget = Math.abs(targetError)
             > Constants.SwerveConstants.kTurnToleranceRad
         && Math.abs(turnRate) > Constants.SwerveConstants.kTurnSettledVelocityRadPerSec
@@ -424,17 +431,13 @@ public class SwerveModule {
     return acceptControlStatus(turnMotor.setControl(turnVoltageRequest.withOutput(turnVolts)));
   }
 
-  // Tracks the target and brakes within tolerance.
   private double calculateTurnOutput(Rotation2d angle, Rotation2d targetAngle, double turnRate) {
-    // Use wrapped error to the final target.
     double tolerance = Constants.SwerveConstants.kTurnToleranceRad;
     if (turnWithinTolerance) {
       tolerance += Constants.SwerveConstants.kTurnToleranceHysteresisRad;
     }
     turnWithinTolerance = Math.abs(targetAngle.minus(angle).getRadians()) <= tolerance;
     if (turnWithinTolerance) {
-      // Clear the old profile and brake remaining motion.
-
       turnController.reset(angle.getRadians(), turnRate);
       if (Math.abs(turnRate) <= Constants.SwerveConstants.kTurnSettledVelocityRadPerSec) {
         return 0.0;
@@ -446,7 +449,6 @@ public class SwerveModule {
         * (turnController.getSetpoint().velocity - turnRate);
   }
 
-  // Applies drive feedforward, speed correction, and voltage limits.
   private boolean setSpeed(double targetSpeed) {
     driveSpeedScale =
         MathUtil.clamp(
@@ -462,7 +464,6 @@ public class SwerveModule {
     }
     driveCorrectionVolts = 0.0;
     if (Math.abs(targetSpeed) < 1e-6) {
-      // Alignment cutoff deliberately bypasses the ramp: do not drive sideways.
       requestedDriveVolts = 0.0;
       driveVolts = 0.0;
       driveVoltageLimiter.reset();
@@ -475,7 +476,6 @@ public class SwerveModule {
           || Constants.SwerveConstants.kDriveP < 0.0
           || !Double.isFinite(Constants.SwerveConstants.kMaxDriveCorrectionVolts)
           || Constants.SwerveConstants.kMaxDriveCorrectionVolts < 0.0) {
-        // Stop if drive feedback disappears.
         stop();
         return false;
       }
@@ -490,14 +490,11 @@ public class SwerveModule {
                 driveBaseVolts + driveCorrectionVolts,
                 -Constants.SwerveConstants.kMaxDriveVolts,
                 Constants.SwerveConstants.kMaxDriveVolts));
-    // Chassis input limiting alone cannot bound steps caused by speed feedback,
-    // optimization, or cosine compensation as steering catches up. Limit the
-    // final voltage too. Faults and explicit stop() bypass this normal-drive ramp.
+
     driveVolts = driveVoltageLimiter.calculate(requestedDriveVolts);
     return acceptControlStatus(driveMotor.setControl(driveVoltageRequest.withOutput(driveVolts)));
   }
 
-  // Stops the module if a motor rejects its request.
   private boolean acceptControlStatus(StatusCode status) {
     if (recordControlStatus(status)) {
       return true;
@@ -506,7 +503,6 @@ public class SwerveModule {
     return false;
   }
 
-  // Records a rejected request and schedules a disabled retry.
   private boolean recordControlStatus(StatusCode status) {
     if (status.isOK()) {
       return true;
@@ -515,14 +511,12 @@ public class SwerveModule {
     if (configurationSuccessful) {
       DriverStation.reportError(name + " motor request failed: " + status
           + "; disable to reconfigure.", false);
-      // Start the retry timer only once.
       nextConfigurationRetrySeconds = Timer.getFPGATimestamp() + 1.0;
     }
     configurationSuccessful = false;
     return false;
   }
 
-  // Returns wheel travel for odometry, or null for invalid feedback.
   public SwerveModulePosition getPosition() {
     Rotation2d angle = getAngle();
     if (angle == null || driveMotor == null || !validWheelConfig()) {
@@ -543,7 +537,6 @@ public class SwerveModule {
     return new SwerveModulePosition(distanceMeters, angle);
   }
 
-  // Checks drive feedback and wheel settings.
   private boolean speedReady() {
     if (driveMotor == null || !validWheelConfig()) {
       return false;
@@ -552,23 +545,16 @@ public class SwerveModule {
     return isFresh(velocity) && Double.isFinite(velocity.getValueAsDouble());
   }
 
-  // Detects resets and retries configuration while disabled.
   public void periodic() {
     if (driveMotor == null) {
       return;
     }
-    // Log the previous loop's demand at control-loop rate, including stop events.
-    // Phoenix also records actual motor voltage, current, and sensor feedback.
+
     SignalLogger.writeDouble(name + "/DriveRequestedVolts", requestedDriveVolts, "V");
     SignalLogger.writeDouble(name + "/DriveCommandVolts", driveVolts, "V");
-    boolean deviceReset = driveMotor.hasResetOccurred();
-    // Read every reset flag; each read clears it.
-    if (turnMotor.hasResetOccurred()) {
-      deviceReset = true;
-    }
-    if (encoder.hasResetOccurred()) {
-      deviceReset = true;
-    }
+    boolean deviceReset = driveMotor.hasResetOccurred()
+        || turnMotor.hasResetOccurred()
+        || encoder.hasResetOccurred();
     if (deviceReset) {
       deviceResetCount++;
       configurationSuccessful = false;
@@ -583,24 +569,26 @@ public class SwerveModule {
     }
   }
 
-  // Checks configuration, sensors, and motor connectivity.
   public boolean isReady() {
-    if (!configurationSuccessful || getAngle() == null || !speedReady()
-        || !Double.isFinite(getTurnRateRadPerSec())) {
+    if (!configurationSuccessful || getAngle() == null || !speedReady()) {
       return false;
     }
+    double turnRate = getTurnRateRadPerSec();
+    if (!Double.isFinite(turnRate)) {
+      return false;
+    }
+    turnRateRadPerSec = turnRate;
     var position = driveMotor.getPosition();
     return isFresh(position) && Double.isFinite(position.getValueAsDouble())
         && isFresh(turnMotor.getPosition());
   }
 
-  // Stops both motors and clears steering history. No active angle hold.
   public void stop() {
     driveVoltageLimiter.reset();
     moving = false;
     previousDriveTarget = 0.0;
     turnMovingAwayFromTarget = false;
-    turnRateRadPerSec = Double.NaN;
+    turnRateRadPerSec = 0.0;
     targetSpeedMetersPerSecond = 0.0;
     driveSpeedScale = 0.0;
     driveBaseVolts = 0.0;
@@ -624,10 +612,9 @@ public class SwerveModule {
     }
   }
 
-  // Publishes module commands, feedback, and diagnostics.
   public void updateDashboard() {
     Rotation2d angle = getAngle();
-    updateCalibration();
+    updateCalibration(angle);
     SmartDashboard.putNumber(
         name + "/TargetSpeedMetersPerSecond", targetSpeedMetersPerSecond);
     SmartDashboard.putBoolean(name + "/DriveMeasurementValid", speedReady());
@@ -637,10 +624,9 @@ public class SwerveModule {
     SmartDashboard.putString(name + "/LastControlError", lastControlError);
     SmartDashboard.putNumber(name + "/DeviceResetCount", deviceResetCount);
     SmartDashboard.putBoolean(name + "/OptimizationReversed", turnOptimizationReversed);
-    double measuredSpeed = Double.NaN;
-    if (speedReady()) {
-      measuredSpeed = getSpeed();
-    }
+    SmartDashboard.putNumber(name + "/ActiveDriveSupplyLimitAmps", activeDriveSupplyLimitAmps);
+    SmartDashboard.putNumber(name + "/ActiveVoltageSlewScale", activeVoltageSlewScale);
+    double measuredSpeed = speedReady() ? getSpeed() : Double.NaN;
     SmartDashboard.putNumber(name + "/MeasuredSpeedMetersPerSecond", measuredSpeed);
     SmartDashboard.putNumber(name + "/SpeedScale", driveSpeedScale);
     SmartDashboard.putNumber(name + "/BaseVolts", driveBaseVolts);
@@ -649,18 +635,12 @@ public class SwerveModule {
     SmartDashboard.putNumber(name + "/RequestedDriveVolts", requestedDriveVolts);
     SmartDashboard.putBoolean(name + "/DriveVoltageSlewLimited",
         Math.abs(requestedDriveVolts - driveVolts) > 1e-6);
-    double angleRadians = Double.NaN;
-    if (angle != null) {
-      angleRadians = angle.getRadians();
-    }
+    double angleRadians = angle != null ? angle.getRadians() : Double.NaN;
     SmartDashboard.putNumber(name + "/AngleRadians", angleRadians);
     SmartDashboard.putNumber(name + "/AngleDegrees", Math.toDegrees(angleRadians));
     SmartDashboard.putNumber(name + "/TargetAngleDegrees", lastTargetAngle.getDegrees());
     SmartDashboard.putNumber(name + "/TargetAngleRadians", lastTargetAngle.getRadians());
-    double turnErrorRadians = Double.NaN;
-    if (angle != null) {
-      turnErrorRadians = lastTargetAngle.minus(angle).getRadians();
-    }
+    double turnErrorRadians = angle != null ? lastTargetAngle.minus(angle).getRadians() : Double.NaN;
     SmartDashboard.putNumber(
         name + "/TurnErrorRadians", turnErrorRadians);
     SmartDashboard.putNumber(name + "/TurnErrorDegrees", Math.toDegrees(turnErrorRadians));
@@ -714,27 +694,37 @@ public class SwerveModule {
     SmartDashboard.putNumber(name + "/DriveStatorCurrentAmps", statorCurrentAmps);
   }
 
-  /** Identifies which interlock prevents driving instead of reporting only false. */
   public String getReadinessReason() {
-    if (driveMotor == null) return "Hardware disabled: invalid CAN configuration";
-    if (!configurationSuccessful) return "Configuration failed or device reset: disable to retry";
-    if (getAngle() == null) return "CANcoder angle/magnet fault or stale feedback";
-    if (!speedReady()) return "Drive velocity unavailable or invalid wheel configuration";
-    if (!Double.isFinite(getTurnRateRadPerSec())) return "CANcoder velocity unavailable";
+    if (driveMotor == null) {
+      return "Hardware disabled: invalid CAN configuration";
+    }
+    if (!configurationSuccessful) {
+      return "Configuration failed or device reset: disable to retry";
+    }
+    if (getAngle() == null) {
+      return "CANcoder angle/magnet fault or stale feedback";
+    }
+    if (!speedReady()) {
+      return "Drive velocity unavailable or invalid wheel configuration";
+    }
+    if (!Double.isFinite(getTurnRateRadPerSec())) {
+      return "CANcoder velocity unavailable";
+    }
     var position = driveMotor.getPosition();
     if (!isFresh(position) || !Double.isFinite(position.getValueAsDouble())) {
       return "Drive position unavailable";
     }
-    if (!isFresh(turnMotor.getPosition())) return "Steering motor feedback unavailable";
+    if (!isFresh(turnMotor.getPosition())) {
+      return "Steering motor feedback unavailable";
+    }
     return "Ready";
   }
 
-  // Shows hardware settings and forward calibration offset.
-  private void updateCalibration() {
+  private void updateCalibration(Rotation2d currentAngle) {
     String key = name + "/Calibration/";
     double rotations = Double.NaN;
     double rate = Double.NaN;
-    if (getAngle() != null) {
+    if (currentAngle != null) {
       var position = encoder.getAbsolutePosition();
       if (isFresh(position) && Double.isFinite(position.getValueAsDouble())) {
         rotations = position.getValueAsDouble();
@@ -748,10 +738,7 @@ public class SwerveModule {
     SmartDashboard.putNumber(name + "/AbsoluteRotations", rotations);
     SmartDashboard.putBoolean(key + "EncoderOK", Double.isFinite(rotations));
     SmartDashboard.putBoolean(key + "CanCopyOffset", canCopyOffset);
-    double offsetToCopy = Double.NaN;
-    if (canCopyOffset) {
-      offsetToCopy = rotations;
-    }
+    double offsetToCopy = canCopyOffset ? rotations : Double.NaN;
     SmartDashboard.putNumber(key + "OffsetToCopyWhenForward", offsetToCopy);
     SmartDashboard.putNumber(key + "EncoderRateDegreesPerSecond", rate);
     if (configuration != null) {
@@ -765,7 +752,6 @@ public class SwerveModule {
     }
   }
 
-  // Returns the calibrated, rounded, wrapped angle, or null.
   private Rotation2d getAngle() {
     if (encoder == null || !configurationSuccessful) {
       return null;
@@ -791,7 +777,6 @@ public class SwerveModule {
         correctedRotations * 2.0 * Math.PI));
   }
 
-  // Returns wheel speed in m/s, or NaN if unavailable.
   public double getSpeed() {
     if (!speedReady()) {
       return Double.NaN;
@@ -806,7 +791,6 @@ public class SwerveModule {
         * (Math.PI * Constants.SwerveConstants.kWheelDiameterMeters);
   }
 
-  // Returns steering rate in rad/s, or NaN if unavailable.
   private double getTurnRateRadPerSec() {
     if (encoder == null) {
       return Double.NaN;
@@ -818,7 +802,6 @@ public class SwerveModule {
     return velocity.getValueAsDouble() * 2.0 * Math.PI;
   }
 
-  // Restarts the steering profile from measured angle and speed.
   private void resetTurnController(Rotation2d angle) {
     double turnRate = getTurnRateRadPerSec();
     if (!Double.isFinite(turnRate)) {
@@ -827,24 +810,20 @@ public class SwerveModule {
     turnController.reset(angle.getRadians(), turnRate);
   }
 
-  // Checks wheel diameter and gearing.
   private boolean validWheelConfig() {
     return isPositiveFinite(Constants.SwerveConstants.kWheelDiameterMeters)
         && isPositiveFinite(Constants.SwerveConstants.kDriveReduction);
   }
 
-  // Checks for a positive, finite value.
   private static boolean isPositiveFinite(double value) {
     return value > 0.0 && Double.isFinite(value);
   }
 
-  // Checks signal status and age.
   private static boolean isFresh(BaseStatusSignal signal) {
     return signal.getStatus().isOK()
         && signal.getTimestamp().getLatency() <= Constants.SwerveConstants.kMaxSensorAgeSeconds;
   }
 
-  // Replaces nonfinite values with zero.
   private static double finiteOrZero(double value) {
     if (Double.isFinite(value)) {
       return value;

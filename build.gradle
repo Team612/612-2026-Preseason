@@ -90,7 +90,8 @@ jar {
             }
         }
     }
-    from('src') { into 'backup/src' }
+    // Deploy resources separately; do not duplicate them or tests in the robot JAR.
+    from('src/main/java') { into 'backup/src/main/java' }
     from('vendordeps') { into 'backup/vendordeps' }
     from('build.gradle') { into 'backup' }
     manifest edu.wpi.first.gradlerio.GradleRIOPlugin.javaManifest(ROBOT_MAIN_CLASS)
